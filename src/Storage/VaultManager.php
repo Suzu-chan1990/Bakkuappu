@@ -10,41 +10,26 @@ use RuntimeException;
  */
 readonly class VaultManager
 {
+    /**
+     * Vault directory:
+     *  1. BAKKUAPPU_VAULT_PATH from wp-config.php (recommended: a folder outside the web root)
+     *  2. otherwise uploads/bakkuappu, protected against web access (see ensureVaultExists())
+     * There is no default outside the WordPress folders: whether a folder lies outside the web
+     * root depends on the server, so the administrator chooses it.
+     */
     public function getVaultPath(): string
     {
-        // 1. Fixed path from wp-config.php
-        if (defined('BAKKUAPPU_VAULT_PATH') && is_string(BAKKUAPPU_VAULT_PATH) && BAKKUAPPU_VAULT_PATH !== '') {
-            return rtrim(BAKKUAPPU_VAULT_PATH, '/\\');
+        if (defined('BAKKUAPPU_VAULT_PATH') && is_string(BAKKUAPPU_VAULT_PATH) && trim(BAKKUAPPU_VAULT_PATH) !== '') {
+            return rtrim(trim(BAKKUAPPU_VAULT_PATH), '/\\');
         }
-
-        // 2. One level above the WordPress root (outside the web root). Only if PHP may use
-        //    that directory: a restrictive open_basedir makes is_writable() fail with a warning.
-        $aboveWpRoot = dirname(rtrim(ABSPATH, '/\\'));
-        $secureVault = $aboveWpRoot . DIRECTORY_SEPARATOR . 'bakkuappu_vault';
-        if (self::allowedByOpenBasedir($secureVault) && (@is_dir($secureVault) || @is_writable($aboveWpRoot))) {
-            return $secureVault;
-        }
-
-        // 3. Fallback inside wp-content (web reachable, see isInsideWebRoot())
-        return WP_CONTENT_DIR . DIRECTORY_SEPARATOR . 'bakkuappu_vault';
+        $uploads = wp_upload_dir(null, false);
+        return rtrim((string) $uploads['basedir'], '/\\') . DIRECTORY_SEPARATOR . 'bakkuappu';
     }
 
-    /**
-     * True when PHP's open_basedir allows access to $path (or no open_basedir is set).
-     */
-    public static function allowedByOpenBasedir(string $path): bool
+    /** True when the vault path comes from BAKKUAPPU_VAULT_PATH. */
+    public static function isConfigured(): bool
     {
-        $basedir = (string) ini_get('open_basedir');
-        if ($basedir === '') return true;
-        $path = rtrim(str_replace('\\', '/', $path), '/') . '/';
-        foreach (explode(PATH_SEPARATOR, $basedir) as $allowed) {
-            $allowed = str_replace('\\', '/', trim($allowed));
-            if ($allowed === '') continue;
-            if ($allowed === '.' ) $allowed = (string) getcwd();
-            $allowed = rtrim($allowed, '/') . '/';
-            if (str_starts_with($path, $allowed)) return true;
-        }
-        return false;
+        return defined('BAKKUAPPU_VAULT_PATH') && is_string(BAKKUAPPU_VAULT_PATH) && trim(BAKKUAPPU_VAULT_PATH) !== '';
     }
 
     /**
@@ -63,16 +48,20 @@ readonly class VaultManager
         $path = $this->getVaultPath();
 
         if (!is_dir($path)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if (!mkdir($path, 0750, true) && !is_dir($path)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
                 throw new RuntimeException('Vault directory could not be created: ' . $path);
             }
         }
-        if (!is_writable($path)) {
+        if (!wp_is_writable($path)) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Vault directory is not writable: ' . $path);
         }
 
-        // Safety net for the fallback inside the web root. Apache 2.2 and 2.4 syntax;
-        // nginx ignores .htaccess, therefore the file names also contain a random part.
+        // Safety net for a vault inside the web root (default: uploads/bakkuappu). Apache 2.2 and
+        // 2.4 syntax; nginx ignores .htaccess, therefore the file names also contain a random part
+        // and the admin shows the matching nginx rule.
         $htaccess = $path . DIRECTORY_SEPARATOR . '.htaccess';
         if (!file_exists($htaccess)) {
             file_put_contents($htaccess, "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n");
@@ -84,14 +73,5 @@ readonly class VaultManager
         }
 
         return $path;
-    }
-
-    /**
-     * Path for a new backup file: "<prefix>_<UTC time>_<random>.enc". The random part makes
-     * the names impossible to guess if the vault is ever reachable over the web.
-     */
-    public function newBackupPath(string $vaultPath, string $prefix): string
-    {
-        return $vaultPath . DIRECTORY_SEPARATOR . $prefix . '_' . gmdate('Y-m-d_H-i-s') . '_' . bin2hex(random_bytes(8)) . '.enc';
     }
 }

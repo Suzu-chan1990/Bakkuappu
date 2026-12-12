@@ -34,13 +34,15 @@ readonly class DbRestorer
             }
             [$code, $output] = $process->finish();
         } finally {
-            @unlink($credentials);
+            wp_delete_file($credentials);
         }
 
         if ($code !== 0) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Database import failed (code ' . $code . ')' . ($output !== '' ? ': ' . $output : '.'));
         }
         if ($error) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Database import aborted: ' . $error->getMessage());
         }
     }

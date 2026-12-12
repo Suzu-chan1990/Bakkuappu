@@ -13,7 +13,6 @@ final class Settings
     public const array DEFAULT_EXCLUDES = [
         './cache',
         './updraft',
-        './bakkuappu_vault',
         '*.log',
         '*.part',
         '.DS_Store',
@@ -65,8 +64,9 @@ final class Settings
             if ($line === '' || str_starts_with($line, '-') || strlen($line) > 200) continue;
             $clean[] = $line;
         }
-        // The vault and unfinished files must never end up in the archive
-        foreach (['./bakkuappu_vault', '*.part'] as $must) {
+        // Unfinished files must never end up in the archive (the vault itself is excluded by
+        // FilePacker, wherever it is)
+        foreach (['*.part'] as $must) {
             if (!in_array($must, $clean, true)) $clean[] = $must;
         }
         $out['excludes'] = array_values(array_unique($clean));

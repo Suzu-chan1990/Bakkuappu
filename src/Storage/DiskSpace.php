@@ -30,19 +30,23 @@ final class DiskSpace
         }
         if ($kind === 'db') {
             global $wpdb;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one-time size query on information_schema, nothing to cache
             $size = $wpdb->get_var($wpdb->prepare(
                 'SELECT SUM(data_length + index_length) FROM information_schema.TABLES WHERE table_schema = %s',
                 DB_NAME
             ));
             return $size !== null ? (int) $size : null;
         }
-        // wp-content without the vault; du is fast compared with the backup itself
-        if (!function_exists('exec') || Process::which('du') === null) return null;
-        $out = [];
-        $code = 1;
-        @exec('du -sk ' . escapeshellarg(WP_CONTENT_DIR) . ' 2>/dev/null', $out, $code);
-        if ($code !== 0 || !preg_match('/^(\d+)/', (string) ($out[0] ?? ''), $m)) return null;
-        return (int) $m[1] * 1024;
+        // Folders of the files backup (wp-content and plugins/uploads outside it); du is fast
+        // compared with the backup itself
+        if (Process::which('du') === null) return null;
+        $total = 0;
+        foreach (FileLayout::paths(FileLayout::current()) as $dir) {
+            $r = Process::capture('du -sk ' . escapeshellarg($dir) . ' 2>/dev/null');
+            if ($r === null || $r[0] !== 0 || !preg_match('/^(\d+)/', (string) ($r[1][0] ?? ''), $m)) return null;
+            $total += (int) $m[1] * 1024;
+        }
+        return $total;
     }
 
     /**

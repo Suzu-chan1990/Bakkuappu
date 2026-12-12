@@ -1,9 +1,11 @@
 <?php
 /**
  * Plugin Name: Bakkuappu
- * Description: High-performance, modular backup and restore system with XChaCha20-Poly1305 stream encryption (libsodium).
- * Version: 2.0.2
+ * Plugin URI: https://anime-mitsuketa.tokyo/
+ * Description: High-performance, modular backup and restore system with XChaCha20-Poly1305 stream encryption (libsodium), optionally with post-quantum keys (X-Wing).
+ * Version: 2.0.5
  * Author: Saguya
+ * Requires at least: 7.1
  * Requires PHP: 8.4
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -15,7 +17,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('BAKKUAPPU_VERSION', '2.0.2');
+define('BAKKUAPPU_VERSION', '2.0.5');
 define('BAKKUAPPU_FILE', __FILE__);
 
 // Simple native autoloader for the src/ structure
@@ -48,16 +50,19 @@ register_deactivation_hook(__FILE__, [\Bakkuappu\Cron\Scheduler::class, 'unsched
 // Initialize the admin UI
 if (is_admin()) {
     \Bakkuappu\Admin\AdminUI::init();
+    add_filter('plugin_action_links_' . plugin_basename(__FILE__), [\Bakkuappu\Admin\AdminUI::class, 'actionLinks']);
 }
 
+// Updates from GitHub releases until Bakkuappu is available on WordPress.org
+// (this block and lib/plugin-update-checker are not part of the WordPress.org version)
 add_action('init', function () {
-    if ( ! is_admin() ) {
+    if (!is_admin()) {
         return;
     }
 
     // Bundled copy of the update checker (lib/plugin-update-checker)
     $puc_path = __DIR__ . '/lib/plugin-update-checker/plugin-update-checker.php';
-    if ( ! file_exists($puc_path) ) {
+    if (!file_exists($puc_path)) {
         return;
     }
 

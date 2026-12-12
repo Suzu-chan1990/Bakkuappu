@@ -38,10 +38,18 @@ readonly class DbDumper
                 '--triggers',
                 '--default-character-set=' . (defined('DB_CHARSET') && DB_CHARSET !== '' ? DB_CHARSET : 'utf8mb4'),
             ];
+            // Binary columns are dumped as hex, so they survive the character set conversion
+            $command[] = '--hex-blob';
+            $help = self::helpText($binary);
             // mysqldump from MySQL 8+ queries COLUMN_STATISTICS by default, which MariaDB servers
             // do not have ("Unknown table 'COLUMN_STATISTICS'"). mariadb-dump does not know the option.
-            if (self::supportsOption($binary, '--column-statistics')) {
+            if (str_contains($help, '--column-statistics')) {
                 $command[] = '--column-statistics=0';
+            }
+            // MySQL 8.0.21+ needs the PROCESS privilege to dump tablespaces, which many hosts do
+            // not grant; WordPress does not use tablespaces
+            if (str_contains($help, '--no-tablespaces')) {
+                $command[] = '--no-tablespaces';
             }
             $command[] = DB_NAME;
 
@@ -54,11 +62,12 @@ readonly class DbDumper
             }
             [$code, $stderr] = $process->finish();
         } finally {
-            @unlink($credentials);
+            wp_delete_file($credentials);
         }
 
         if ($code !== 0) {
-            if (file_exists($destPath)) unlink($destPath);
+            if (file_exists($destPath)) wp_delete_file($destPath);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Database dump failed (code ' . $code . ')' . ($stderr !== '' ? ': ' . $stderr : '.'));
         }
         return $streamKey;
@@ -73,6 +82,7 @@ readonly class DbDumper
         if ($file === false) {
             throw new RuntimeException('Temporary credentials file could not be created.');
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         chmod($file, 0600);
 
         $conn = self::parseHost((string) DB_HOST);
@@ -85,7 +95,7 @@ readonly class DbDumper
         }
 
         if (file_put_contents($file, implode("\n", $lines) . "\n") === false) {
-            @unlink($file);
+            wp_delete_file($file);
             throw new RuntimeException('Temporary credentials file could not be written.');
         }
         return $file;
@@ -133,15 +143,12 @@ readonly class DbDumper
     }
 
     /**
-     * True when the dump binary lists $option in its --help output.
+     * --help output of the dump binary ('' when it cannot be run), to detect supported options.
      */
-    private static function supportsOption(string $binary, string $option): bool
+    private static function helpText(string $binary): string
     {
-        if (!function_exists('exec')) return false;
-        $out = [];
-        $code = 1;
-        @exec(escapeshellarg($binary) . ' --help 2>/dev/null', $out, $code);
-        return $code === 0 && str_contains(implode("\n", $out), $option);
+        $r = Process::capture(escapeshellarg($binary) . ' --help 2>/dev/null');
+        return ($r !== null && $r[0] === 0) ? implode("\n", $r[1]) : '';
     }
 
     /**

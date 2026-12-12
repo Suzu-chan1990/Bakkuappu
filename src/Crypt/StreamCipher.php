@@ -56,6 +56,7 @@ readonly class StreamCipher
     {
         $buffer = '';
         while (strlen($buffer) < $length && !feof($stream)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             $part = fread($stream, $length - strlen($buffer));
             if ($part === false) {
                 throw new RuntimeException('Read error in the input stream.');
@@ -75,6 +76,7 @@ readonly class StreamCipher
         $total = strlen($data);
         $written = 0;
         while ($written < $total) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             $n = fwrite($stream, substr($data, $written));
             if ($n === false || $n === 0) {
                 throw new RuntimeException('Write error (disk full?).');
@@ -118,11 +120,13 @@ readonly class StreamCipher
      */
     public function encryptFile(string $sourcePath, string $destPath): void
     {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $source = fopen($sourcePath, 'rb');
         if (!$source) throw new RuntimeException('Source file could not be opened.');
         try {
             $this->encryptToPath($source, $destPath);
         } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($source);
         }
     }
@@ -133,19 +137,25 @@ readonly class StreamCipher
     public function encryptToPath($source, string $destPath): void
     {
         $part = $destPath . '.part';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $dest = fopen($part, 'xb');
+        // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
         if (!$dest) throw new RuntimeException('Target file could not be created: ' . $part);
         // Backups are readable only by the PHP user
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         @chmod($part, 0600);
         try {
             $this->encryptResource($source, $dest);
             if (!fflush($dest)) throw new RuntimeException('Write error while finishing the target file.');
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($dest);
             $dest = null;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if (!rename($part, $destPath)) throw new RuntimeException('Target file could not be renamed.');
         } catch (\Throwable $e) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if ($dest) fclose($dest);
-            if (file_exists($part)) unlink($part);
+            if (file_exists($part)) wp_delete_file($part);
             throw $e;
         }
     }
@@ -237,11 +247,13 @@ readonly class StreamCipher
      */
     public function verifyFile(string $sourcePath): void
     {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $source = fopen($sourcePath, 'rb');
         if (!$source) throw new RuntimeException('Source file could not be opened.');
         try {
             $this->decryptResource($source, null);
         } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($source);
         }
     }
@@ -252,6 +264,7 @@ readonly class StreamCipher
      */
     public function decryptHead(string $sourcePath, int $max = 1024): string
     {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $source = fopen($sourcePath, 'rb');
         if (!$source) throw new RuntimeException('Source file could not be opened.');
         try {
@@ -284,6 +297,7 @@ readonly class StreamCipher
             }
             return substr($result[0], 0, $max);
         } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($source);
         }
     }
@@ -294,24 +308,32 @@ readonly class StreamCipher
      */
     public function decryptFile(string $sourcePath, string $destPath): void
     {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $source = fopen($sourcePath, 'rb');
         if (!$source) throw new RuntimeException('Source file could not be opened.');
         $part = $destPath . '.part';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $dest = fopen($part, 'xb');
         if (!$dest) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($source);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Target file could not be created: ' . $part);
         }
         try {
             $this->decryptResource($source, $dest);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($dest);
             $dest = null;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if (!rename($part, $destPath)) throw new RuntimeException('Target file could not be renamed.');
         } catch (\Throwable $e) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if ($dest) fclose($dest);
-            if (file_exists($part)) unlink($part);
+            if (file_exists($part)) wp_delete_file($part);
             throw $e;
         } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($source);
         }
     }

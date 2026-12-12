@@ -21,8 +21,8 @@ final class Background
      */
     public static function start(array $args): array
     {
-        if (!function_exists('exec')) {
-            return [false, 'exec() is disabled on this server. Run the command with WP-CLI: wp bakkuappu ' . implode(' ', $args)];
+        if (!function_exists('proc_open') && !function_exists('exec')) {
+            return [false, 'proc_open() and exec() are disabled on this server. Run the command with WP-CLI: wp bakkuappu ' . implode(' ', $args)];
         }
         $wp = self::wpCli();
         if ($wp === null) {
@@ -32,9 +32,10 @@ final class Background
         $cmd = escapeshellarg($wp) . ' --path=' . escapeshellarg(ABSPATH) . ' bakkuappu';
         foreach ($args as $a) $cmd .= ' ' . escapeshellarg($a);
 
-        $output = [];
-        $code = 0;
-        exec('nohup ' . $cmd . ' > /dev/null 2>&1 &', $output, $code);
+        // The shell puts the job in the background and exits at once (stdin of the job is /dev/null,
+        // stdout/stderr go to /dev/null), so proc_close() does not wait for the backup itself.
+        $r = Process::capture('nohup ' . $cmd . ' > /dev/null 2>&1 &');
+        $code = $r === null ? -1 : $r[0];
         if ($code !== 0) {
             return [false, 'The background process could not be started (code ' . $code . ').'];
         }

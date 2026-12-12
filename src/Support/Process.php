@@ -43,9 +43,11 @@ final class Process
             $spec = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $log, 'a']];
         }
 
+        // phpcs:ignore Generic.PHP.ForbiddenFunctions.Found -- runs mysqldump/mysql/tar with an argument array, without a shell
         $process = proc_open($command, $spec, $pipes);
         if (!is_resource($process)) {
-            @unlink($log);
+            wp_delete_file($log);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Process could not be started: ' . $command[0]);
         }
         $this->process = $process;
@@ -53,6 +55,7 @@ final class Process
         if ($mode === 'write') {
             $this->stream = $pipes[0];
         } else {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($pipes[0]);
             $this->stream = $pipes[1];
             $this->stdout = $pipes[1];
@@ -69,9 +72,11 @@ final class Process
         if (is_resource($this->stream)) {
             if ($this->mode === 'read') {
                 // Drain anything left so the process can exit
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
                 while (!feof($this->stream) && fread($this->stream, 65536) !== false) {
                 }
             }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($this->stream);
         }
         $this->stream = null;
@@ -80,8 +85,43 @@ final class Process
         $size = (int) @filesize($this->logFile);
         // Keep the end of long outputs: the error is usually at the bottom
         $err = (string) @file_get_contents($this->logFile, false, null, max(0, $size - 8192));
-        @unlink($this->logFile);
+        wp_delete_file($this->logFile);
         return [$code, trim($err)];
+    }
+
+    /**
+     * Runs a short shell command and returns [exit code, stdout lines], or null when neither
+     * proc_open() nor exec() is available. proc_open() comes first: backups need it anyway, so
+     * exec() is only a fallback for servers that block proc_open() but allow exec().
+     * Callers escape every argument with escapeshellarg() and redirect stderr themselves.
+     *
+     * @return array{0:int,1:list<string>}|null
+     */
+    public static function capture(string $commandLine): ?array
+    {
+        if (function_exists('proc_open')) {
+            $pipes = [];
+            // phpcs:ignore Generic.PHP.ForbiddenFunctions.Found -- short helper command, all arguments escaped by the caller
+            $proc = @proc_open($commandLine, [0 => ['pipe', 'r'], 1 => ['pipe', 'w']], $pipes);
+            if (is_resource($proc)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- pipes of a short helper process
+                fclose($pipes[0]);
+                $out = (string) stream_get_contents($pipes[1]);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- pipes of a short helper process
+                fclose($pipes[1]);
+                $code = proc_close($proc);
+                $lines = preg_split('/\R/', rtrim($out)) ?: [];
+                return [$code, $out === '' ? [] : $lines];
+            }
+        }
+        if (function_exists('exec')) {
+            $out = [];
+            $code = 1;
+            // phpcs:ignore Generic.PHP.ForbiddenFunctions.Found -- fallback when proc_open() is blocked, arguments escaped by the caller
+            @exec($commandLine, $out, $code);
+            return [$code, $out];
+        }
+        return null;
     }
 
     /**
@@ -90,10 +130,7 @@ final class Process
      */
     public static function which(string $name): ?string
     {
-        if (!function_exists('exec')) return null;
-        $out = [];
-        $code = 1;
-        @exec('command -v ' . escapeshellarg($name) . ' 2>/dev/null', $out, $code);
-        return ($code === 0 && !empty($out[0])) ? trim($out[0]) : null;
+        $r = self::capture('command -v ' . escapeshellarg($name) . ' 2>/dev/null');
+        return ($r !== null && $r[0] === 0 && !empty($r[1][0])) ? trim($r[1][0]) : null;
     }
 }

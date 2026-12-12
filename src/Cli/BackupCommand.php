@@ -7,6 +7,8 @@ use WP_CLI;
 use WP_CLI_Command;
 use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Crypt\KeyRing;
+use Bakkuappu\Crypt\PQ;
+use Bakkuappu\Crypt\Shares;
 use Bakkuappu\Crypt\StreamCipher;
 use Bakkuappu\Service\BackupService;
 use Bakkuappu\Storage\BackupFile;
@@ -31,7 +33,7 @@ class BackupCommand extends WP_CLI_Command
     private function requireBackupKey(KeyRing $ring): void
     {
         if (!$ring->canBackup()) {
-            WP_CLI::error('No key for backups: BAKKUAPPU_MASTER_KEY or BAKKUAPPU_PUBLIC_KEY is missing (secrets file ' . KeyRing::secretsFile() . ' or wp-config.php).');
+            WP_CLI::error('No key for backups: BAKKUAPPU_MASTER_KEY or BAKKUAPPU_PUBLIC_KEY is missing (' . (KeyRing::secretsFile() !== '' ? 'secrets file ' . KeyRing::secretsFile() : 'BAKKUAPPU_SECRETS_FILE is not set') . ', or as a constant in wp-config.php).');
         }
     }
 
@@ -48,7 +50,8 @@ class BackupCommand extends WP_CLI_Command
         if ($file !== '') {
             $hex = trim((string) @file_get_contents($file));
             // Temporary key files written by the admin are removed right after reading
-            if (preg_match('/^bkp-pk-[0-9a-f]{16}\.tmp$/', basename($file))) @unlink($file);
+            if (preg_match('/^bkp-pk-[0-9a-f]{16}\.tmp$/', basename($file))) wp_delete_file($file);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             if ($hex === '') throw new \RuntimeException('Private key file not readable: ' . $file);
         } elseif (($env = getenv('BAKKUAPPU_PRIVATE_KEY')) !== false && $env !== '') {
             $hex = $env;
@@ -63,14 +66,14 @@ class BackupCommand extends WP_CLI_Command
             if ($needed) throw new \RuntimeException('This backup needs the private key: --private-key-file=<file> or the environment variable BAKKUAPPU_PRIVATE_KEY.');
             return;
         }
-        $id = $ring->setPrivateKey($hex);
-        WP_CLI::log('Private key loaded (key ID ' . $id . ').');
+        $ring->setPrivateKey($hex);
+        WP_CLI::log('Private key loaded (used for this job only).');
     }
 
     private static function isSealed(string $path): bool
     {
         $h = BackupCrypto::readHeader($path);
-        return ($h['format'] ?? 0) === 2 && ($h['mode'] ?? '') === 'sealed';
+        return ($h['format'] ?? 0) === 2 && in_array($h['mode'] ?? '', ['sealed', 'pq'], true);
     }
 
     private function vault(): string
@@ -82,7 +85,7 @@ class BackupCommand extends WP_CLI_Command
             WP_CLI::error($e->getMessage());
         }
         if ($vm->isInsideWebRoot($path)) {
-            WP_CLI::warning('The vault is inside the web root (' . $path . '). Set BAKKUAPPU_VAULT_PATH to a folder outside the web root.');
+            WP_CLI::warning('The vault is inside the web root (' . $path . '). Recommended: set BAKKUAPPU_VAULT_PATH in wp-config.php to a folder outside the web root.');
         }
         return $path;
     }
@@ -107,7 +110,7 @@ class BackupCommand extends WP_CLI_Command
             Notifier::jobFinished($job);
             WP_CLI::success($summary);
         } catch (Throwable $e) {
-            $log->log('FEHLER: ' . $e->getMessage());
+            $log->log('ERROR: ' . $e->getMessage());
             $job = $log->finish(false, $e->getMessage());
             Notifier::jobFinished($job);
             WP_CLI::error($e->getMessage());
@@ -163,7 +166,8 @@ class BackupCommand extends WP_CLI_Command
     }
 
     /**
-     * Restores a backup (database or wp-content files, detected from the file name).
+     * Restores a backup (database or files, detected from the file name). Files: wp-content,
+     * plus plugin and upload folders kept outside it.
      * The file is verified completely before anything is changed.
      *
      * ## OPTIONS
@@ -198,7 +202,7 @@ class BackupCommand extends WP_CLI_Command
 
         WP_CLI::confirm(sprintf(
             'Really restore %s from %s? The current state will be overwritten%s.%s',
-            $info['kind'] === 'db' ? 'the database' : 'the files (wp-content)',
+            $info['kind'] === 'db' ? 'the database' : 'the files (' . implode(', ', array_map('basename', \Bakkuappu\Storage\FileLayout::paths(\Bakkuappu\Storage\FileLayout::current()))) . ')',
             basename($path),
             $safety ? ' (a safety backup is created first)' : ' (WITHOUT safety backup)',
             $otherSite ? ' WARNING: the backup comes from ' . $header['site'] . ', not from this website.' : ''
@@ -260,7 +264,7 @@ class BackupCommand extends WP_CLI_Command
                 'date'   => wp_date('Y-m-d H:i:s', $b['time']),
                 'label'  => $b['label'] ?: 'manual',
                 'size'   => size_format($b['size']),
-                'format' => ($h['format'] ?? 0) === 2 ? 'v2 ' . ($h['mode'] === 'sealed' ? 'public-key' : 'symmetric') : 'v1',
+                'format' => ($h['format'] ?? 0) === 2 ? match ($h['mode'] ?? '') { 'pq' => 'v3 post-quantum', 'sealed' => 'v2 public-key', default => 'v2 symmetric' } : 'v1',
                 'key_id' => (string) ($h['key_id'] ?? ''),
                 'site'   => (string) ($h['site'] ?? ''),
             ];
@@ -285,7 +289,8 @@ class BackupCommand extends WP_CLI_Command
         $path = BackupFile::resolve($vault, (string) ($assoc_args['file'] ?? ''));
         if ($path === null) WP_CLI::error('Backup file not found in the vault.');
         WP_CLI::confirm('Really delete backup ' . basename($path) . '?', $assoc_args);
-        if (!@unlink($path)) WP_CLI::error('File could not be deleted.');
+        wp_delete_file($path);
+        if (file_exists($path)) WP_CLI::error('File could not be deleted.');
         WP_CLI::success('Deleted: ' . basename($path));
     }
 
@@ -336,19 +341,143 @@ class BackupCommand extends WP_CLI_Command
 
     /**
      * Creates a key pair. The public key goes to the server, the private key stays with you.
+     *
+     * ## OPTIONS
+     *
+     * [--pq]
+     * : Post-quantum key pair (X-Wing: X25519 + ML-KEM-768) instead of X25519. Recommended.
+     *
+     * [--shares]
+     * : Also print the private key as three recovery shares (any two restore it).
      */
-    public function generate_keypair(): void
+    public function generate_keypair(array $args, array $assoc_args): void
     {
-        [$secret, $public] = KeyRing::generateKeypair();
-        WP_CLI::success('New key pair generated (key ID ' . KeyRing::id(sodium_hex2bin($public), true) . ').');
-        WP_CLI::log('');
-        WP_CLI::log('PUBLIC key - into the secrets file on the server:');
-        WP_CLI::log('  \'BAKKUAPPU_PUBLIC_KEY\' => \'' . $public . '\',');
+        $pq = (bool) \WP_CLI\Utils\get_flag_value($assoc_args, 'pq', false);
+        if ($pq) {
+            if (!PQ::available()) WP_CLI::error('Post-quantum keys cannot be created here: ' . PQ::reason());
+            [$secret, $public] = KeyRing::generatePqKeypair();
+            WP_CLI::success('New post-quantum key pair generated (X-Wing, key ID ' . KeyRing::pqId((string) base64_decode($public, true)) . ').');
+            WP_CLI::log('');
+            WP_CLI::log('PUBLIC key - into the secrets file on the server:');
+            WP_CLI::log('  \'BAKKUAPPU_PQ_PUBLIC_KEY\' => \'' . $public . '\',');
+        } else {
+            [$secret, $public] = KeyRing::generateKeypair();
+            WP_CLI::success('New key pair generated (X25519, key ID ' . KeyRing::id(sodium_hex2bin($public), true) . '). For new setups, --pq is recommended.');
+            WP_CLI::log('');
+            WP_CLI::log('PUBLIC key - into the secrets file on the server:');
+            WP_CLI::log('  \'BAKKUAPPU_PUBLIC_KEY\' => \'' . $public . '\',');
+        }
         WP_CLI::log('');
         WP_CLI::log('PRIVATE key - do NOT store it on the server (e.g. password manager):');
         WP_CLI::log('  ' . $secret);
+        if (\WP_CLI\Utils\get_flag_value($assoc_args, 'shares', false)) {
+            WP_CLI::log('');
+            WP_CLI::log('Recovery shares of the private key (any two restore it, one alone reveals nothing):');
+            foreach (Shares::create($pq ? 'P' : 'S', sodium_hex2bin($secret)) as $x => $text) {
+                WP_CLI::log('  ' . $x . ': ' . $text);
+            }
+        }
         WP_CLI::log('');
         WP_CLI::log('Without the private key, the new backups cannot be restored.');
+    }
+
+    /**
+     * Splits a key into three recovery shares (any two restore it, one alone reveals nothing).
+     *
+     * Without --type, the master key from the secrets file / wp-config.php is split. For a
+     * private key (which is not on the server), give it with --private-key-file, the
+     * environment variable BAKKUAPPU_PRIVATE_KEY or the hidden prompt.
+     *
+     * ## OPTIONS
+     *
+     * [--type=<type>]
+     * : master, pq (post-quantum private key) or x25519 (X25519 private key).
+     * ---
+     * default: master
+     * options:
+     *   - master
+     *   - pq
+     *   - x25519
+     * ---
+     *
+     * [--private-key-file=<file>]
+     * : File with the private key (for --type=pq or --type=x25519).
+     */
+    public function key_shares(array $args, array $assoc_args): void
+    {
+        $type = (string) ($assoc_args['type'] ?? 'master');
+        $ring = $this->ring();
+        try {
+            if ($type === 'master') {
+                $secret = $ring->master();
+                if ($secret === null) WP_CLI::error('No BAKKUAPPU_MASTER_KEY is configured.');
+                $code = 'M';
+            } else {
+                $this->loadPrivateKey($ring, $assoc_args, true);
+                $secret = (string) $ring->privateSecret();
+                $code = $type === 'pq' ? 'P' : 'S';
+                if ($code === 'P' && !PQ::available()) WP_CLI::error('Post-quantum code is not available: ' . PQ::reason());
+            }
+            foreach (Shares::create($code, $secret) as $x => $text) {
+                WP_CLI::line($x . ': ' . $text);
+            }
+        } catch (Throwable $e) {
+            WP_CLI::error($e->getMessage());
+        }
+        WP_CLI::warning('Any two of these shares restore the key. Keep them in different places (e.g. drawer, safe, trusted person).');
+    }
+
+    /**
+     * Restores a key from two recovery shares and prints it.
+     *
+     * The shares are read from the prompt (not as arguments, which are visible in the process
+     * list) or from a file with one share per line.
+     *
+     * ## OPTIONS
+     *
+     * [--file=<file>]
+     * : File with two shares, one per line.
+     */
+    public function key_restore(array $args, array $assoc_args): void
+    {
+        $lines = [];
+        $file = (string) ($assoc_args['file'] ?? '');
+        if ($file !== '') {
+            $lines = preg_split('/\R/', trim((string) @file_get_contents($file))) ?: [];
+        } else {
+            foreach ([1, 2] as $n) {
+                WP_CLI::out('Share ' . $n . ': ');
+                $lines[] = trim((string) fgets(STDIN));
+            }
+        }
+        $lines = array_values(array_filter(array_map('trim', $lines)));
+        if (count($lines) < 2) WP_CLI::error('Two shares are needed.');
+        try {
+            $r = Shares::restore($lines[0], $lines[1]);
+        } catch (Throwable $e) {
+            WP_CLI::error($e->getMessage());
+        }
+        WP_CLI::success('Key restored (' . Shares::TYPES[$r['type']] . '):');
+        if ($r['type'] === 'M') {
+            WP_CLI::log('  \'BAKKUAPPU_MASTER_KEY\' => \'' . sodium_bin2hex($r['secret']) . '\',');
+        } else {
+            WP_CLI::log('  ' . sodium_bin2hex($r['secret']));
+            WP_CLI::log('This is a private key: use it for a restore, do not store it on the server.');
+        }
+    }
+
+    /**
+     * Checks that the post-quantum code (X-Wing) works with this PHP.
+     */
+    public function pq_selftest(): void
+    {
+        $fail = 0;
+        foreach (PQ::selftest() as $row) {
+            if (!$row['ok']) $fail++;
+            WP_CLI::log(sprintf('%s %s%s', $row['ok'] ? '[OK]  ' : '[FAIL]', $row['label'], $row['info'] !== '' ? '  (' . $row['info'] . ')' : ''));
+        }
+        if ($fail) WP_CLI::error($fail . ' check(s) failed.');
+        WP_CLI::success('Post-quantum self test passed.');
     }
 
     /**
@@ -357,13 +486,28 @@ class BackupCommand extends WP_CLI_Command
     public function keys(): void
     {
         $ring = $this->ring();
+        // Where Bakkuappu looks for keys and what it found
+        foreach (KeyRing::diagnose() as $d) {
+            WP_CLI::log(($d['ok'] ? '[OK]   ' : '[FAIL] ') . $d['text']);
+        }
+        foreach ($ring->problems() as $problem) {
+            WP_CLI::log('[FAIL] ' . $problem);
+        }
+        WP_CLI::log('');
         $src = fn(string $n) => $ring->source($n) === 'file' ? 'secrets file' : ($ring->source($n) === 'wp-config' ? 'wp-config.php' : '-');
         $rows = [];
         if ($ring->master()) $rows[] = ['key' => 'BAKKUAPPU_MASTER_KEY', 'key_id' => KeyRing::id($ring->master()), 'source' => $src('BAKKUAPPU_MASTER_KEY')];
         foreach ($ring->oldKeys() as $k) $rows[] = ['key' => 'BAKKUAPPU_OLD_KEYS', 'key_id' => KeyRing::id($k), 'source' => $src('BAKKUAPPU_OLD_KEYS')];
         if ($ring->publicKey()) $rows[] = ['key' => 'BAKKUAPPU_PUBLIC_KEY', 'key_id' => KeyRing::id($ring->publicKey(), true), 'source' => $src('BAKKUAPPU_PUBLIC_KEY')];
+        if ($ring->pqPublicKey()) $rows[] = ['key' => 'BAKKUAPPU_PQ_PUBLIC_KEY', 'key_id' => KeyRing::pqId($ring->pqPublicKey()), 'source' => $src('BAKKUAPPU_PQ_PUBLIC_KEY')];
         \WP_CLI\Utils\format_items('table', $rows, ['key', 'key_id', 'source']);
-        WP_CLI::log('New backups: ' . ($ring->mode() === 'sealed' ? 'public key (readable only with the private key)' : 'master key'));
-        WP_CLI::log('Secrets file: ' . KeyRing::secretsFile() . (is_file(KeyRing::secretsFile()) ? ' (found)' : ' (not found)'));
+        WP_CLI::log('New backups: ' . match ($ring->mode()) {
+            'pq' => 'post-quantum public key, X-Wing (readable only with the post-quantum private key)',
+            'sealed' => 'public key, X25519 (readable only with the private key)',
+            default => 'master key',
+        });
+        WP_CLI::log('Post-quantum: ' . (PQ::available() ? 'available' : 'not available - ' . PQ::reason()));
+        $secrets = KeyRing::secretsFile();
+        WP_CLI::log('Secrets file: ' . ($secrets === '' ? 'not set (BAKKUAPPU_SECRETS_FILE in wp-config.php)' : $secrets . (is_file($secrets) ? ' (found)' : ' (not found)')));
     }
 }

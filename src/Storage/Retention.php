@@ -45,7 +45,8 @@ final class Retention
             // BackupFile::all() is sorted newest first
             foreach (array_slice($items, $keep) as $old) {
                 if (in_array($old['name'], $protect, true)) continue;
-                if (@unlink($old['path'])) $deleted[] = $old['name'];
+                wp_delete_file($old['path']);
+                if (!file_exists($old['path'])) $deleted[] = $old['name'];
             }
         }
         return $deleted;

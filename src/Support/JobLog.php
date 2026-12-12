@@ -28,7 +28,9 @@ final class JobLog
     {
         $this->dir = $vaultPath . DIRECTORY_SEPARATOR . 'jobs';
         $this->echo = $echo;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         if (!is_dir($this->dir) && !@mkdir($this->dir, 0750, true) && !is_dir($this->dir)) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Job directory could not be created: ' . $this->dir);
         }
     }
@@ -45,10 +47,12 @@ final class JobLog
     {
         $file = self::dirFor($vaultPath) . DIRECTORY_SEPARATOR . 'job.lock';
         if (!is_file($file)) return false;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $h = @fopen($file, 'c');
         if (!$h) return false;
         $free = flock($h, LOCK_EX | LOCK_NB);
         if ($free) flock($h, LOCK_UN);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         fclose($h);
         return !$free;
     }
@@ -58,8 +62,10 @@ final class JobLog
      */
     public function start(string $kind, string $detail, string $trigger): bool
     {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $h = fopen($this->dir . DIRECTORY_SEPARATOR . 'job.lock', 'c');
         if (!$h || !flock($h, LOCK_EX | LOCK_NB)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             if ($h) fclose($h);
             return false;
         }
@@ -102,6 +108,7 @@ final class JobLog
         $this->prune();
         if ($this->lockHandle) {
             flock($this->lockHandle, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($this->lockHandle);
             $this->lockHandle = null;
         }
@@ -118,6 +125,7 @@ final class JobLog
         $json = (string) wp_json_encode($this->job, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $file = $this->dir . DIRECTORY_SEPARATOR . 'job-' . $this->job['id'] . '.json';
         @file_put_contents($file . '.tmp', $json, LOCK_EX);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         @rename($file . '.tmp', $file);
         @file_put_contents($this->dir . DIRECTORY_SEPARATOR . 'latest.txt', $this->job['id'], LOCK_EX);
     }
@@ -126,7 +134,7 @@ final class JobLog
     {
         $files = glob($this->dir . DIRECTORY_SEPARATOR . 'job-*.json') ?: [];
         rsort($files);
-        foreach (array_slice($files, self::KEEP) as $old) @unlink($old);
+        foreach (array_slice($files, self::KEEP) as $old) wp_delete_file($old);
     }
 
     /**

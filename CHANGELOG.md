@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.0.5 – Post-Quantum Keys and Recovery Shares
+
+- **Post-quantum public key mode:** `wp bakkuappu generate_keypair --pq` creates an X-Wing key pair (X25519 + ML-KEM-768). With `BAKKUAPPU_PQ_PUBLIC_KEY`, every backup gets a fresh encapsulation; the stream key is derived with HKDF-SHA256 (bound to the KEM ciphertext). Same library (paragonie/pqcrypto_compat, bundled in `lib/pqcrypto-compat`) and construction as Tegatai Secure 2.3. Takes precedence over `BAKKUAPPU_PUBLIC_KEY`.
+- **Format v3:** Post-quantum backups use the version byte `0x03` with `mode: pq`, `kem` and `kem_ct` in the authenticated header. Older Bakkuappu versions refuse them with a clear message. v2 and v1 stay unchanged and readable.
+- **Recovery shares (2 of 3):** Shamir secret sharing for the master key, X25519 and post-quantum private keys (`--shares`, `wp bakkuappu key_shares`, `wp bakkuappu key_restore`). Check digits catch typing errors; look-alike characters are corrected.
+- **Self test:** `wp bakkuappu pq_selftest` (known-answer test, round trip, tampered ciphertext, wrong key). The Keys tab and `wp bakkuappu keys` show whether the post-quantum code runs.
+- **Admin:** Post-quantum backups are marked in the backups list; verify and restore ask for the private key as before. Keys tab with the new recommended option.
+- **Memory:** Stream keys derived for a single backup are wiped after use.
+- **Key check:** The Keys tab, the notice on every Bakkuappu page and `wp bakkuappu keys` say exactly why no key is found (BAKKUAPPU_SECRETS_FILE missing, file not found, outside open_basedir, not readable, no array, unknown names) and point to a secrets file still at the location used up to 2.0.3.
+- **Keys:** Spaces and line breaks in copied keys are ignored. A syntax error in the secrets file is reported with its line.
+- **Files backup with moved folders:** Plugin, MU-plugin and upload folders outside wp-content (`WP_PLUGIN_DIR`, `WPMU_PLUGIN_DIR`, `UPLOADS` / upload path) are now backed up too. The archive is then made from their common parent folder and the folder list is stored in the authenticated header; a restore writes every folder back to its place and refuses if the site's folder structure differs. Sites with everything in wp-content keep the previous archive layout. The Overview shows which folders the files backup covers.
+
+## 2.0.4 – Stable Release
+
+- **Out of testing:** Bakkuappu is now a stable release.
+- **Secrets file:** No default location any more (before: `secrets/bakkuappu-secrets.php` one level above WordPress). The path is set with `BAKKUAPPU_SECRETS_FILE` in `wp-config.php`; the admin shows a notice while it is missing.
+- **Vault:** Without `BAKKUAPPU_VAULT_PATH`, backups are stored in `wp-content/uploads/bakkuappu` (before: `bakkuappu_vault` one level above WordPress, fallback `wp-content/bakkuappu_vault`). The admin shows the nginx rule for a vault inside the web root.
+- **Files backup:** The vault is always excluded, wherever it is (before only `./bakkuappu_vault`).
+- **Database dump:** `--hex-blob` keeps binary columns unchanged; `--no-tablespaces` is added where supported, so MySQL 8 users without the PROCESS privilege can back up. The `--help` output of the dump tool is read once.
+- **Uninstall:** New `uninstall.php` removes the settings and the scheduled event; backups and the secrets file are kept.
+- **Plugin list:** "Settings" link.
+- **Updates:** The GitHub version keeps the update checker for GitHub releases until Bakkuappu is on WordPress.org; the WordPress.org version has none.
+- **Fixes:** A failed job wrote "FEHLER" instead of "ERROR" into the log; a missing file check when proving the key of an uploaded backup.
+- No change to the backup format.
+
+## 2.0.3 – Plugin Check
+
+- **proc_open first:** Finding `tar`/`mariadb-dump`/`wp`, the option check of the dump tool, the disk space estimate (`du`) and starting jobs from the admin now use `proc_open()` and fall back to `exec()` only when `proc_open()` is blocked. Before, the tools were not found at all when `exec()` was disabled.
+- **Files:** Deleting uses `wp_delete_file()`, writability checks use `wp_is_writable()`, the request method of the upload check is sanitized.
+- **Documented exceptions:** The encrypted chunk streams, atomic renames, restrictive permissions (0600/0750), `proc_open` for `mariadb-dump`/`mysqldump`/`tar` without a shell, the upload into the vault and exception texts (escaped where they are shown) carry `phpcs:ignore` comments with the reason.
+- **readme.txt:** New WordPress.org readme next to `README.md`, so Plugin Check reads the right header.
+- No change to features or the backup format.
+
 ## 2.0.2 – Logo
 
 - **Logo:** New Bakkuappu logo in the header of the plugin page and a colored icon in the admin menu (`assets/logo.png`, `assets/menu-icon.png`).

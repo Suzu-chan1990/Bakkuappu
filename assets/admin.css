@@ -103,3 +103,28 @@
     .bkp-grid { grid-template-columns: 1fr; }
     .bkp-header { padding: 18px; }
 }
+
+/* Page header with the Bakkuappu banner: light cyan-to-lavender background that matches the banner (dark navy lettering stays readable) */
+.bkp-header.bkp-header-brand { background: linear-gradient(120deg, #ecfeff 0%, #eef2ff 55%, #f5f3ff 100%); color: var(--bkp-text); border: 1px solid #ddd6fe; box-shadow: 0 1px 3px rgba(0,0,0,.04); padding: 14px 26px; }
+.bkp-brand .bkp-banner { display: block; height: 120px; width: auto; max-width: 100%; margin: -6px 0; filter: drop-shadow(0 2px 4px rgba(15,23,32,.12)); }
+.bkp-header-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.bkp-header-brand .bkp-header-sub { color: #5b5f97; }
+@media (max-width: 782px) {
+    .bkp-header.bkp-header-brand { padding: 12px 14px; }
+    .bkp-brand .bkp-banner { height: auto; margin: 0; }
+    .bkp-header-meta { align-items: flex-start; }
+}
+
+/* Key check list in the Keys tab */
+.bkp-wrap > .bkp-diagnose { margin-bottom: 16px; }
+.bkp-checklist { margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.bkp-checklist li { margin: 0 0 6px; word-break: break-all; }
+.bkp-checklist li span { color: var(--bkp-text); font-weight: 400; }
+
+/* Setup instructions in the Keys tab: folded away once keys work */
+.bkp-setup { margin-top: 16px; }
+.bkp-setup > summary { cursor: pointer; display: inline-block; padding: 8px 14px; margin-bottom: 12px; background: var(--bkp-surface); border: 1px solid var(--bkp-border); border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--bkp-text); list-style: none; }
+.bkp-setup > summary::-webkit-details-marker { display: none; }
+.bkp-setup > summary::before { content: '▸ '; color: var(--bkp-primary); }
+.bkp-setup[open] > summary::before { content: '▾ '; }
+.bkp-setup > summary:hover { border-color: var(--bkp-primary); color: var(--bkp-primary); }

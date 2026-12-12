@@ -1,18 +1,16 @@
-<p align="center"><img src="assets/readme-banner.png" width="700" alt="Bakkuappu"></p>
+<p align="center"><img src="assets/banner.webp" width="700" alt="Bakkuappu"></p>
 
 ![WordPress](https://img.shields.io/badge/WordPress-7.x%2B-blue)
 ![PHP](https://img.shields.io/badge/PHP-8.4%2B-purple)
 ![License](https://img.shields.io/badge/license-GPLv2%2B-green)
 ![Encryption](https://img.shields.io/badge/encryption-XChaCha20--Poly1305-red)
-![Status](https://img.shields.io/badge/status-testing-orange)
+![Status](https://img.shields.io/badge/status-stable-brightgreen)
 
 # <img src="assets/logo.png" width="48" align="center" alt=""> Bakkuappu (WordPress Backup & Restore)
 
-**Bakkuappu** (バックアップ) is an encrypted backup and restore plugin for WordPress. It backs up the database and `wp-content`, encrypts everything on the fly with **XChaCha20-Poly1305** (libsodium) and stores the backups in a vault outside the web root.
+**Bakkuappu** (バックアップ) is an encrypted backup and restore plugin for WordPress. It backs up the database and `wp-content`, encrypts everything on the fly with **XChaCha20-Poly1305** (libsodium) and stores the backups in a vault – ideally a folder outside the web root.
 
 Nothing is ever written to disk unencrypted: the database dump and the file archive are streamed straight from `mariadb-dump`/`mysqldump` and `tar` into the encryption, and on restore the decrypted data is streamed straight back into the database client and `tar`.
-
-> **Status:** Bakkuappu is currently being tested. Please test restores on a staging site before you rely on it for production.
 
 ---
 
@@ -23,6 +21,8 @@ Nothing is ever written to disk unencrypted: the database dump and the file arch
 * **MariaDB and MySQL:** Uses `mariadb-dump`/`mariadb` when available and falls back to `mysqldump`/`mysql`. The credentials are read from `wp-config.php` and passed in a temporary 0600 options file, so the password never shows up in the process list.
 * **Restore with safety net:** Every backup is fully decrypted and verified before anything is changed. By default, a safety backup of the current state is created before a restore.
 * **Public key mode (optional):** New backups can be encrypted with a public key. The server can create backups but cannot read them – only the private key, which never lives on the server, can restore them.
+* **Post-quantum keys (recommended):** X-Wing (X25519 + ML-KEM-768) for the public key mode – backups copied today stay protected against future quantum computers.
+* **Recovery shares:** Any key can be split into three shares; any two restore it, one alone reveals nothing.
 * **Key rotation:** Old keys stay usable for reading older backups.
 * **Tamper protection:** The backup header (type, site, key, compression) is authenticated with every chunk. A modified header, a truncated file or a wrong key is detected.
 * **Compression:** Raw deflate before encryption (database level 6, files level 1).
@@ -41,21 +41,22 @@ Nothing is ever written to disk unencrypted: the database dump and the file arch
 |---|---|
 | WordPress | 7.x |
 | PHP | 8.4 or newer, with the `sodium` and `zlib` extensions |
-| PHP functions | `proc_open` (backup/restore), `exec` (only for starting jobs from the admin) |
+| PHP functions | `proc_open` (backup, restore, finding the tools, starting jobs from the admin); `exec` is only used as a fallback when `proc_open` is blocked |
 | WP-CLI | Needed for jobs started from the admin and for scheduled backups |
 | System tools | `tar` and `mariadb-dump`/`mariadb` or `mysqldump`/`mysql`, available to the PHP user |
 | OS | Linux/Unix servers |
 
-If `exec()` is disabled, backups and restores still work with WP-CLI; only starting them from the admin is not possible.
+If `exec()` is disabled, everything works through `proc_open()`. Backups and restores themselves always need `proc_open()`.
 
 ---
 
 # 📦 Installation
 
 1. Upload the `bakkuappu` folder to `wp-content/plugins/` and activate the plugin.
-2. Create a key (see [Keys](#-keys)) and put it into the secrets file.
-3. Open **Bakkuappu → Overview** and check that the vault, the keys and the tools are found.
-4. If WP-CLI is not found automatically, set its path in `wp-config.php`:
+2. Create a key (see [Keys](#-keys)), put it into the secrets file and set the path with `BAKKUAPPU_SECRETS_FILE` in `wp-config.php`.
+3. Recommended: set `BAKKUAPPU_VAULT_PATH` to a folder outside the web root (see [Vault](#️-vault)).
+4. Open **Bakkuappu → Overview** and check that the vault, the keys and the tools are found.
+5. If WP-CLI is not found automatically, set its path in `wp-config.php`:
 
 ```php
 define('BAKKUAPPU_WP_CLI', '/usr/local/bin/wp');
@@ -74,7 +75,13 @@ Bakkuappu reads its keys from a **secrets file outside the web root**:
 └── public_html/                ← WordPress (ABSPATH)
 ```
 
-Default location: one level above the WordPress directory, `secrets/bakkuappu-secrets.php`. Another path can be set in `wp-config.php` with `BAKKUAPPU_SECRETS_FILE`. A constant with the same name in `wp-config.php` takes precedence over the secrets file.
+The path is set in `wp-config.php` – there is **no default location**, because whether a folder lies outside the web root depends on the server:
+
+```php
+define('BAKKUAPPU_SECRETS_FILE', '/path/to/site/secrets/bakkuappu-secrets.php');
+```
+
+A constant with the same name in `wp-config.php` takes precedence over the secrets file. Bakkuappu only reads the secrets file; it never creates or changes it.
 
 ```php
 <?php
@@ -83,8 +90,9 @@ return [
     'BAKKUAPPU_MASTER_KEY' => '64 hex characters',
     // Previous keys, only used to read older backups
     'BAKKUAPPU_OLD_KEYS'   => ['64 hex characters'],
-    // Optional: public key mode
-    // 'BAKKUAPPU_PUBLIC_KEY' => '64 hex characters',
+    // Optional: public key mode, post-quantum (recommended) or classic
+    // 'BAKKUAPPU_PQ_PUBLIC_KEY' => 'base64 from generate_keypair --pq',
+    // 'BAKKUAPPU_PUBLIC_KEY'    => '64 hex characters',
 ];
 ```
 
@@ -100,11 +108,25 @@ wp bakkuappu generate_key
 
 The server can create, verify and restore backups on its own.
 
-## Public key mode (sealed mode)
+## Public key mode – post-quantum (recommended)
+
+```bash
+wp bakkuappu generate_keypair --pq --shares
+wp bakkuappu pq_selftest
+```
+
+* The **public key** goes into the secrets file as `BAKKUAPPU_PQ_PUBLIC_KEY`.
+* The **private key** (64 hex) does **not** go onto the server. Keep it in a password manager, and the three recovery shares in different places.
+
+Each backup gets a fresh X-Wing encapsulation (X25519 + ML-KEM-768); the stream key is derived from the shared key with HKDF-SHA256. It is the same library (paragonie/pqcrypto_compat, bundled in `lib/`) and construction as in Tegatai Secure. X-Wing is a hybrid, so the X25519 protection stays even if the post-quantum part had a flaw. If both `BAKKUAPPU_PQ_PUBLIC_KEY` and `BAKKUAPPU_PUBLIC_KEY` are set, new backups use the post-quantum key.
+
+## Public key mode – classic (X25519)
 
 ```bash
 wp bakkuappu generate_keypair
 ```
+
+For servers where the post-quantum code cannot run (32-bit PHP).
 
 * The **public key** goes into the secrets file as `BAKKUAPPU_PUBLIC_KEY`.
 * The **private key** does **not** go onto the server. Keep it in a password manager.
@@ -112,6 +134,17 @@ wp bakkuappu generate_keypair
 Each backup gets a random stream key, which is sealed with the public key (`crypto_box_seal`). An attacker who gets full access to the server cannot decrypt the backups. For a restore, the private key is entered in the admin (or passed with `--private-key-file`); it is used for this one job only and never stored.
 
 > Without the private key, backups made in public key mode **cannot be restored**.
+
+## Recovery shares (2 of 3)
+
+```bash
+wp bakkuappu generate_keypair --pq --shares      # shares of a new private key
+wp bakkuappu key_shares                          # shares of the master key
+wp bakkuappu key_shares --type=pq                # shares of a private key (asked for, never an argument)
+wp bakkuappu key_restore                         # asks for two shares, prints the key
+```
+
+A share looks like `BKS1-P-89908F6F-1CD2-1-UFBN-…-E730`. Any two shares of the same sheet restore the key; one share alone reveals nothing. Check digits catch typing errors, and look-alike characters (0/O, 1/I/L, 8/B) are corrected.
 
 ## Key rotation
 
@@ -129,9 +162,14 @@ A private key (`BAKKUAPPU_PRIVATE_KEY`) found on the server is ignored and repor
 
 Backups are stored in the vault, in this order:
 
-1. `BAKKUAPPU_VAULT_PATH` from `wp-config.php`
-2. `bakkuappu_vault` one level above the WordPress directory (outside the web root)
-3. `wp-content/bakkuappu_vault` as a fallback – the admin shows a warning, because this folder is reachable from the web
+1. `BAKKUAPPU_VAULT_PATH` from `wp-config.php` (recommended: a folder outside the web root)
+2. otherwise `wp-content/uploads/bakkuappu` – protected by `.htaccess` (Apache, LiteSpeed) and random file names. The admin shows a warning and the nginx rule to block the folder:
+
+```nginx
+location ^~ /wp-content/uploads/bakkuappu/ { deny all; }
+```
+
+The vault is always excluded from the files backup, wherever it is.
 
 ```php
 define('BAKKUAPPU_VAULT_PATH', '/path/to/site/bakkuappu_vault');
@@ -178,8 +216,11 @@ wp bakkuappu decrypt --file=<file> --out=/path/to/output
 
 # Keys
 wp bakkuappu generate_key
-wp bakkuappu generate_keypair
+wp bakkuappu generate_keypair [--pq] [--shares]
 wp bakkuappu keys
+wp bakkuappu key_shares [--type=master|pq|x25519]
+wp bakkuappu key_restore [--file=<file>]
+wp bakkuappu pq_selftest
 ```
 
 `--file` takes a file name from `wp bakkuappu list` or a path to a Bakkuappu `.enc` file.
@@ -209,19 +250,54 @@ define('DISABLE_WP_CRON', true);
 
 ---
 
-# 📄 Backup File Format (v2)
+# 📦 What a Files Backup Contains
+
+* The whole `wp-content` folder (`WP_CONTENT_DIR`, also when it is renamed or moved), minus the exclusions from the settings and the vault.
+* Plugin, MU-plugin and upload folders **outside** wp-content (`WP_PLUGIN_DIR`, `WPMU_PLUGIN_DIR`, `UPLOADS` / upload path). The archive is then made from their common parent folder, and the folder list is stored in the backup header; a restore writes every folder back to its place.
+* Not included: `wp-config.php`, `.htaccess` and other files in the site root, WordPress core (`wp-admin`, `wp-includes`), the secrets file, other folders outside wp-content, and the targets of symlinks (only the link is stored).
+
+The Overview tab shows which folders the files backup covers.
+
+---
+
+# 📄 Backup File Format (v2 / v3)
 
 ```
-"BKP2" | 0x02 | header length (4 bytes, big endian) | header (JSON)
+"BKP2" | 0x02 (v2) or 0x03 (v3, post-quantum) | header length (4 bytes, big endian) | header (JSON)
 | secretstream header (24 bytes)
 | frames: 4-byte length | XChaCha20-Poly1305 chunk (last chunk: TAG_FINAL)
 ```
 
-The JSON header contains `kind` (db/files), `created`, `site`, `mode` (symmetric/sealed), `key_id`, `wrapped_key` (sealed only), `compression` and the plugin version. A hash of the header is the additional data of every chunk, so any change to the header makes decryption fail.
+The JSON header contains `kind` (db/files), `created`, `site`, `mode` (symmetric/sealed/pq), `key_id`, `wrapped_key` (sealed only), `kem` and `kem_ct` (pq only), `compression` and the plugin version. A hash of the header is the additional data of every chunk, so any change to the header makes decryption fail.
 
 File names: `<db|files>_<YYYY-MM-DD>_<HH-MM-SS UTC>[_schedule|_prerestore|_upload]_<random>.enc`, e.g. `db_2026-11-04_07-18-09_5afe1787c13e79f5.enc`
 
 Backups from older Bakkuappu versions (format v1 and 1.0.0) can still be read.
+
+---
+
+# ⬆️ Upgrading from 2.0.3 or older
+
+Up to 2.0.3, Bakkuappu used default paths one level above the WordPress directory. Since 2.0.4 there are no defaults outside WordPress. Before updating, add to `wp-config.php`:
+
+```php
+define('BAKKUAPPU_SECRETS_FILE', '/path/to/site/secrets/bakkuappu-secrets.php');
+define('BAKKUAPPU_VAULT_PATH', '/path/to/site/bakkuappu_vault'); // keeps the existing vault
+```
+
+---
+
+# 🔄 Updates
+
+Until Bakkuappu is available on WordPress.org, updates come from the [GitHub releases](https://github.com/Suzu-chan1990/Bakkuappu/releases): WordPress shows them like any other plugin update (bundled Plugin Update Checker). The WordPress.org version will not contain the update checker.
+
+> **Updating from 2.0.3 or older:** add the `wp-config.php` lines from [Upgrading](#️-upgrading-from-203-or-older) **before** you install the update, otherwise Bakkuappu no longer finds its keys and the old vault.
+
+---
+
+# 🗑️ Uninstall
+
+Deleting the plugin removes its settings and the scheduled event. The vault (backups, job logs) and the secrets file are kept.
 
 ---
 
@@ -232,3 +308,5 @@ Please report security issues privately – see [SECURITY.md](SECURITY.md).
 # 📜 License
 
 GPLv2 or later – see [LICENSE](LICENSE).
+
+Bundled: [paragonie/pqcrypto_compat](https://github.com/paragonie/pqcrypto_compat) in `lib/pqcrypto-compat` (ISC license, see its LICENSE file).

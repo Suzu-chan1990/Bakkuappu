@@ -9,6 +9,7 @@ use Bakkuappu\Database\DbRestorer;
 use Bakkuappu\Storage\BackupFile;
 use Bakkuappu\Storage\DiskSpace;
 use Bakkuappu\Storage\Retention;
+use Bakkuappu\Storage\FileLayout;
 use Bakkuappu\Storage\FilePacker;
 use Bakkuappu\Storage\FileRestorer;
 use Bakkuappu\Support\JobLog;
@@ -48,10 +49,11 @@ final class BackupService
             $this->verifyCreated($name, $streamKey);
         }
         if ($type === 'files' || $type === 'full') {
-            $this->job->log('Packing wp-content and encrypting it directly ...');
+            $layout = FileLayout::current();
+            $this->job->log('Packing ' . implode(', ', FileLayout::paths($layout)) . ' and encrypting it directly ...');
             $name = BackupFile::name('files', $label);
             $start = microtime(true);
-            $streamKey = (new FilePacker())->packAndEncrypt(WP_CONTENT_DIR, $this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, Settings::get()['excludes'], $this->vaultPath);
+            $streamKey = (new FilePacker())->packAndEncrypt($layout, $this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, Settings::get()['excludes'], $this->vaultPath);
             $this->job->addFile($name);
             $created[] = $name;
             $this->job->log(sprintf('Files backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
@@ -90,7 +92,9 @@ final class BackupService
         if ($needed > 0 && $free < $needed) {
             throw new RuntimeException(sprintf(
                 'Not enough disk space in the vault: %s free, about %s needed. Delete old backups or set up retention.',
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
                 size_format($free),
+                // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
                 size_format($needed)
             ));
         }
@@ -110,7 +114,8 @@ final class BackupService
             // server itself can no longer decrypt the backup later
             $this->crypto->verify($path, $streamKey);
         } catch (\Throwable $e) {
-            @unlink($path);
+            wp_delete_file($path);
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Verification of the new backup failed, the file was deleted: ' . $e->getMessage());
         }
         $this->job->log(sprintf('Verified: %s decrypts completely (%.1f s).', $name, microtime(true) - $start));
@@ -132,11 +137,13 @@ final class BackupService
     {
         $info = BackupFile::parse(basename($path));
         if ($info === null) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('Unknown backup file: ' . basename($path));
         }
         // Format v2 carries the kind in the authenticated header: a renamed file is refused
         $header = BackupCrypto::readHeader($path);
         if (($header['format'] ?? 0) === 2 && ($header['kind'] ?? '') !== $info['kind']) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
             throw new RuntimeException('The file name does not match the content (file says: ' . ($header['kind'] ?? '?') . '). Aborted.');
         }
         if (($header['format'] ?? 0) === 2 && ($header['site'] ?? '') !== BackupCrypto::siteId()) {
@@ -144,6 +151,8 @@ final class BackupService
         }
 
         $this->verify($path);
+        // Files: check before anything changes that the folders of the backup exist here
+        $target = $info['kind'] === 'files' ? FileLayout::restoreTarget(BackupCrypto::readHeader($path)) : null;
 
         if ($safetyBackup) {
             $this->job->log('Safety backup of the current state before restoring ...');
@@ -159,8 +168,8 @@ final class BackupService
             wp_cache_flush();
             $this->job->log(sprintf('Database restored (%.1f s).', microtime(true) - $start));
         } else {
-            $this->job->log('Extracting files into wp-content ...');
-            (new FileRestorer())->restore($path, WP_CONTENT_DIR, $this->crypto, $this->vaultPath);
+            $this->job->log('Extracting files into ' . implode(', ', FileLayout::paths($target)) . ' ...');
+            (new FileRestorer())->restore($path, $target, $this->crypto, $this->vaultPath);
             $this->job->log(sprintf('Files restored (%.1f s). Existing files were overwritten, files that are not in the backup were kept.', microtime(true) - $start));
         }
     }
@@ -174,9 +183,11 @@ final class BackupService
         $kind = $crypto->identify($tmpFile);
         $name = BackupFile::name($kind, 'upload');
         $dest = $vaultPath . DIRECTORY_SEPARATOR . $name;
+        // phpcs:ignore Generic.PHP.ForbiddenFunctions.Found, WordPress.WP.AlternativeFunctions.rename_rename -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem; moves the uploaded backup straight into the private vault outside the web root
         if (!@move_uploaded_file($tmpFile, $dest) && !@rename($tmpFile, $dest)) {
             throw new RuntimeException('The uploaded file could not be moved into the vault.');
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         @chmod($dest, 0600);
         return $name;
     }

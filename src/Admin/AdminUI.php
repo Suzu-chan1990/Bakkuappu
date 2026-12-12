@@ -6,9 +6,11 @@ namespace Bakkuappu\Admin;
 use Bakkuappu\Cron\Scheduler;
 use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Crypt\KeyRing;
+use Bakkuappu\Crypt\PQ;
 use Bakkuappu\Service\BackupService;
 use Bakkuappu\Storage\BackupFile;
 use Bakkuappu\Storage\DiskSpace;
+use Bakkuappu\Storage\FileLayout;
 use Bakkuappu\Storage\VaultManager;
 use Bakkuappu\Support\Background;
 use Bakkuappu\Support\BackupTypes;
@@ -43,7 +45,7 @@ final class AdminUI
      */
     public static function detectOversizedUpload(): void
     {
-        if (!isset($_GET['bkp_upload']) || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST' || !empty($_POST) || !empty($_FILES)) return; // phpcs:ignore WordPress.Security.NonceVerification -- only detects a dropped request
+        if (!isset($_GET['bkp_upload']) || sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'] ?? '')) !== 'POST' || !empty($_POST) || !empty($_FILES)) return; // phpcs:ignore WordPress.Security.NonceVerification -- only detects a dropped request
         if (!current_user_can('manage_options')) return;
         $limit = size_format(wp_convert_hr_to_bytes((string) ini_get('post_max_size')));
         wp_safe_redirect(self::url('backups', ['bkp_msg' => 'upload_fail', 'bkp_detail' => 'The file is larger than the PHP limit (post_max_size ' . $limit . '). Put larger backups into the vault via SFTP.']));
@@ -78,6 +80,34 @@ final class AdminUI
         ]);
     }
 
+    /**
+     * "Settings" link in the plugin list.
+     *
+     * @param array<int|string,string> $links
+     * @return array<int|string,string>
+     */
+    public static function actionLinks(array $links): array
+    {
+        array_unshift($links, '<a href="' . esc_url(self::url('settings')) . '">Settings</a>');
+        return $links;
+    }
+
+    /**
+     * URL path of a vault inside the WordPress folder (for the nginx hint).
+     */
+    private static function vaultUrlPath(string $vault): string
+    {
+        $vault = rtrim(str_replace('\\', '/', $vault), '/');
+        $root = rtrim(str_replace('\\', '/', ABSPATH), '/');
+        $sitePath = rtrim((string) wp_parse_url(site_url(), PHP_URL_PATH), '/');
+        if (str_starts_with($vault . '/', $root . '/')) {
+            return $sitePath . substr($vault, strlen($root)) . '/';
+        }
+        $content = rtrim(str_replace('\\', '/', WP_CONTENT_DIR), '/');
+        $contentUrl = rtrim((string) wp_parse_url(content_url(), PHP_URL_PATH), '/');
+        return $contentUrl . substr($vault, strlen($content)) . '/';
+    }
+
     /** A key for new backups exists (master key or public key). */
     private static function hasKey(): bool
     {
@@ -110,8 +140,10 @@ final class AdminUI
         $vault = $vm->getVaultPath();
 
         echo '<div class="bkp-wrap">';
-        echo '<div class="bkp-header"><div class="bkp-title"><img class="bkp-logo" src="' . esc_url(plugin_dir_url(BAKKUAPPU_FILE) . 'assets/logo.png') . '" width="64" height="64" alt=""> Bakkuappu <span class="bkp-badge">v' . esc_html(BAKKUAPPU_VERSION) . '</span></div>';
-        echo '<div class="bkp-header-sub">Encrypted backups · XChaCha20-Poly1305</div></div>';
+        // Banner with the plugin name on a light background that matches its colors
+        echo '<div class="bkp-header bkp-header-brand"><div class="bkp-brand"><img class="bkp-banner" src="' . esc_url(plugin_dir_url(BAKKUAPPU_FILE) . 'assets/banner.webp') . '" width="574" height="240" alt="Bakkuappu"></div>';
+        echo '<div class="bkp-header-meta"><span class="bkp-badge">v' . esc_html(BAKKUAPPU_VERSION) . '</span>';
+        echo '<div class="bkp-header-sub">Encrypted backups · XChaCha20-Poly1305' . (KeyRing::get()->mode() === 'pq' ? ' · post-quantum' : '') . '</div></div></div>';
 
         self::renderNotice();
 
@@ -121,15 +153,20 @@ final class AdminUI
         }
         echo '</nav>';
 
-        if (!self::hasKey()) {
-            echo '<div class="bkp-alert bkp-alert-danger"><strong>No key:</strong> neither <code>BAKKUAPPU_MASTER_KEY</code> nor <code>BAKKUAPPU_PUBLIC_KEY</code> is set up. '
-                . 'Backups are blocked without a key. Instructions in the <a href="' . esc_url(self::url('keys')) . '">Keys</a> tab.</div>';
-        }
         foreach (KeyRing::get()->problems() as $problem) {
             echo '<div class="bkp-alert bkp-alert-danger">' . esc_html($problem) . '</div>';
         }
-        if ($vm->isInsideWebRoot($vault)) {
-            echo '<div class="bkp-alert bkp-alert-warn">The vault is inside the web root (<code>' . esc_html($vault) . '</code>). Set <code>BAKKUAPPU_VAULT_PATH</code> in wp-config.php to a folder outside the web root.</div>';
+        // Without a usable key: say exactly why (path not set, file missing, not readable, ...)
+        if (!self::hasKey()) {
+            $lines = array_filter(KeyRing::diagnose(), static fn (array $d): bool => !$d['ok']);
+            echo '<div class="bkp-alert bkp-alert-danger"><strong>No key found – backups are blocked.</strong>';
+            foreach ($lines as $d) echo '<br>' . esc_html($d['text']);
+            echo '<br>Details in the <a href="' . esc_url(self::url('keys')) . '">Keys</a> tab.</div>';
+        }
+        if (in_array($tab, ['overview', 'settings'], true) && $vm->isInsideWebRoot($vault)) {
+            echo '<div class="bkp-alert bkp-alert-warn">The vault is inside the web root (<code>' . esc_html($vault) . '</code>). '
+                . 'It is protected by <code>.htaccess</code> (Apache, LiteSpeed) and random file names. Recommended: set <code>BAKKUAPPU_VAULT_PATH</code> in wp-config.php to a folder outside the web root. '
+                . 'On nginx, block the folder in the server block: <code>location ^~ ' . esc_html(self::vaultUrlPath($vault)) . ' { deny all; }</code></div>';
         }
 
         match ($tab) {
@@ -191,7 +228,10 @@ final class AdminUI
 
         echo '<div class="bkp-card"><h3>Status</h3><div class="bkp-kv">';
         $ring = KeyRing::get();
-        if ($ring->mode() === 'sealed') {
+        if ($ring->mode() === 'pq') {
+            self::kv('Encryption', '<span class="bkp-ok">post-quantum public key</span>');
+            self::kv('Key ID', esc_html($ring->currentId()));
+        } elseif ($ring->mode() === 'sealed') {
             self::kv('Encryption', '<span class="bkp-ok">public key</span>');
             self::kv('Key ID', esc_html(KeyRing::id((string) $ring->publicKey(), true)));
         } elseif ($ring->master() !== null) {
@@ -203,6 +243,9 @@ final class AdminUI
         self::kv('WP-CLI', $wp ? '<span class="bkp-ok">found</span>' : '<span class="bkp-bad">not found</span>');
         self::kv('Last database backup', $lastDb ? esc_html(wp_date('Y-m-d H:i', $lastDb['time'])) : '–');
         self::kv('Last files backup', $lastFiles ? esc_html(wp_date('Y-m-d H:i', $lastFiles['time'])) : '–');
+        // Folders of the files backup: wp-content, plus plugins/uploads kept outside it
+        $layout = FileLayout::current();
+        self::kv('Files backup covers', implode('<br>', array_map(static fn (string $p): string => '<code>' . esc_html($p) . '</code>', FileLayout::paths($layout))));
         self::kv('Backups in the vault', esc_html(count($backups) . ' · ' . size_format($total)));
         $free = is_dir($vault) ? DiskSpace::free($vault) : null;
         self::kv('Free space (vault)', $free !== null ? esc_html(size_format($free)) : '–');
@@ -244,12 +287,14 @@ final class AdminUI
                 echo '<td>' . esc_html(size_format($b['size'])) . '</td>';
                 $h = $b['header'] ?? [];
                 $v2 = ($h['format'] ?? 0) === 2;
-                $sealed = $v2 && ($h['mode'] ?? '') === 'sealed';
+                $pq = $v2 && ($h['mode'] ?? '') === 'pq';
+                $sealed = $v2 && (($h['mode'] ?? '') === 'sealed' || $pq);
                 $otherSite = $v2 && ($h['site'] ?? '') !== $site;
                 // Can this backup be opened without asking for a private key?
                 $readable = $sealed ? true : ($v2 ? $ring->symmetricById((string) ($h['key_id'] ?? '')) !== null : $ring->symmetricKeys() !== []);
                 echo '<td>';
                 if (!$v2) echo '<span class="bkp-tag">Format v1</span>';
+                elseif ($pq) echo '<span class="bkp-tag bkp-tag-sealed" title="X-Wing (X25519 + ML-KEM-768), readable only with the post-quantum private key">Post-quantum</span> <code class="bkp-file">' . esc_html((string) $h['key_id']) . '</code>';
                 elseif ($sealed) echo '<span class="bkp-tag bkp-tag-sealed" title="Readable only with the private key">Public key</span> <code class="bkp-file">' . esc_html((string) $h['key_id']) . '</code>';
                 else echo '<span class="bkp-tag">Master key</span> <code class="bkp-file">' . esc_html((string) ($h['key_id'] ?? '')) . '</code>';
                 if (!$readable) echo ' <span class="bkp-bad" title="No matching key available">✖</span>';
@@ -259,7 +304,9 @@ final class AdminUI
                 echo '<td class="bkp-right bkp-row-actions">';
                 echo '<a class="button button-secondary" href="' . esc_url($download) . '">Download</a>';
                 $attrs = ' data-file="' . esc_attr($b['name']) . '" data-sealed="' . ($sealed ? '1' : '') . '" data-site="' . esc_attr($otherSite ? (string) $h['site'] : '') . '"';
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
                 echo '<button type="button" class="button button-secondary bkp-verify"' . $attrs . ($readable ? '' : ' disabled') . '>Verify</button>';
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
                 echo '<button type="button" class="button button-secondary bkp-restore"' . $attrs . ' data-label="' . esc_attr(($b['kind'] === 'db' ? 'Database' : 'Files (wp-content)') . ' from ' . wp_date('Y-m-d H:i', $b['time'])) . '"' . ($readable ? '' : ' disabled') . '>Restore</button>';
                 echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" class="bkp-inline" onsubmit="return confirm(\'Really delete this backup?\');">';
                 wp_nonce_field('bakkuappu_admin');
@@ -331,7 +378,7 @@ final class AdminUI
         echo '</div>';
 
         echo '<div class="bkp-card"><h3>Exclusions (files backup)</h3>';
-        echo '<p class="bkp-desc">One tar pattern per line, relative to <code>wp-content</code>. <code>./cache</code> = only the folder directly in wp-content, <code>cache</code> = every folder with this name, <code>*.log</code> = all .log files. The vault and unfinished files (*.part) are always excluded.</p>';
+        echo '<p class="bkp-desc">One tar pattern per line, relative to <code>wp-content</code>. <code>./cache</code> = only the folder directly in wp-content, <code>cache</code> = every folder with this name, <code>*.log</code> = all .log files. The vault and unfinished files (*.part) are always excluded. Plugin and upload folders outside wp-content (WP_PLUGIN_DIR, UPLOADS) are backed up as well; patterns without <code>./</code> also apply there.</p>';
         echo '<textarea name="bkp[excludes]" class="bkp-input bkp-textarea" rows="9">' . esc_textarea(implode("\n", $s['excludes'])) . '</textarea>';
         echo '</div>';
 
@@ -359,38 +406,82 @@ final class AdminUI
     {
         $ring = KeyRing::get();
         $file = KeyRing::secretsFile();
-        $exists = @is_file($file);
+        $exists = $file !== '' && @is_file($file);
         $src = static fn(string $name): string => match ($ring->source($name)) {
             'file' => 'secrets file',
             'wp-config' => 'wp-config.php',
             default => '–',
         };
+        $checks = KeyRing::diagnose();
+        $failed = array_filter($checks, static fn (array $d): bool => !$d['ok']);
+        // Set up correctly: a key for new backups, no key problems, nothing failed in the check
+        $ready = $ring->canBackup() && $ring->problems() === [] && $failed === [];
+
+        // Key check: only while something is wrong
+        if (!$ready) {
+            echo '<div class="bkp-card bkp-diagnose"><h3>Key check</h3><ul class="bkp-checklist">';
+            foreach ($checks as $d) {
+                echo '<li class="' . ($d['ok'] ? 'bkp-ok' : 'bkp-bad') . '">' . ($d['ok'] ? '✓ ' : '✗ ') . '<span>' . esc_html($d['text']) . '</span></li>';
+            }
+            foreach ($ring->problems() as $problem) {
+                echo '<li class="bkp-bad">✗ <span>' . esc_html($problem) . '</span></li>';
+            }
+            echo '</ul></div>';
+        }
 
         echo '<div class="bkp-grid">';
         echo '<div class="bkp-card"><h3>Status</h3><div class="bkp-kv">';
-        self::kv('New backups', $ring->mode() === 'sealed' ? '<span class="bkp-ok">public key</span>' : ($ring->master() ? '<span class="bkp-ok">master key</span>' : '<span class="bkp-bad">no key</span>'));
+        self::kv('New backups', match (true) {
+            $ring->mode() === 'pq' => '<span class="bkp-ok">post-quantum public key</span>',
+            $ring->mode() === 'sealed' => '<span class="bkp-ok">public key</span>',
+            $ring->master() !== null => '<span class="bkp-ok">master key</span>',
+            default => '<span class="bkp-bad">no key</span>',
+        });
         self::kv('Master key', $ring->master() ? esc_html(KeyRing::id($ring->master()) . ' · ' . $src('BAKKUAPPU_MASTER_KEY')) : '–');
         $oldIds = array_map(static fn(string $k): string => KeyRing::id($k), $ring->oldKeys());
         self::kv('Old keys', $oldIds ? esc_html(implode(', ', $oldIds) . ' · ' . $src('BAKKUAPPU_OLD_KEYS')) : '–');
         self::kv('Public key', $ring->publicKey() ? esc_html(KeyRing::id($ring->publicKey(), true) . ' · ' . $src('BAKKUAPPU_PUBLIC_KEY')) : '–');
+        self::kv('Post-quantum key', $ring->pqPublicKey() ? esc_html(KeyRing::pqId($ring->pqPublicKey()) . ' · ' . $src('BAKKUAPPU_PQ_PUBLIC_KEY')) : '–');
+        self::kv('Post-quantum code', PQ::available() ? '<span class="bkp-ok">available</span>' : '<span class="bkp-bad">' . esc_html('not available: ' . PQ::reason()) . '</span>');
         if ($exists) {
             $perms = substr(sprintf('%o', (int) @fileperms($file)), -4);
             self::kv('Secrets file', $perms === '0600' || $perms === '0400' ? '<span class="bkp-ok">found (' . esc_html($perms) . ')</span>' : '<span class="bkp-bad">found, permissions ' . esc_html($perms) . ' - 0600 recommended</span>');
         } else {
-            self::kv('Secrets file', 'not found');
+            self::kv('Secrets file', $file === '' ? '<span class="bkp-bad">not set</span>' : '<span class="bkp-bad">not found</span>');
         }
-        echo '</div><p class="bkp-mini">Path: <code>' . esc_html($file) . '</code><br>No line in wp-config.php needed: Bakkuappu loads the file itself. Only for another location: <code>define(\'BAKKUAPPU_SECRETS_FILE\', \'/path/bakkuappu-secrets.php\');</code>. The folder must be inside the PHP <code>open_basedir</code> of the site.</p>';
-        echo '<p class="bkp-desc">If a value is in both wp-config.php and the secrets file, wp-config.php wins. Keys are never shown, only their key ID.</p></div>';
+        echo '</div><p class="bkp-mini">Path: <code>' . esc_html($file !== '' ? $file : '–') . '</code></p>';
+        if (!$ready) {
+            echo '<p class="bkp-mini">The path is set in wp-config.php (there is no default location): <code>define(\'BAKKUAPPU_SECRETS_FILE\', \'/path/outside/webroot/bakkuappu-secrets.php\');</code>. Put the file outside the web root; the folder must be inside the PHP <code>open_basedir</code> of the site. Bakkuappu only reads this file, it never creates or changes it.</p>';
+            echo '<p class="bkp-desc">If a value is in both wp-config.php and the secrets file, wp-config.php wins. Keys are never shown, only their key ID.</p>';
+        }
+        echo '</div>';
+        if ($ready) {
+            // Short reminder in place of the setup instructions
+            echo '<div class="bkp-card"><h3>Restore</h3><p class="bkp-desc">';
+            echo $ring->mode() === 'symmetric'
+                ? 'Backups are encrypted with the master key on this server. Keep a copy of the secrets file outside the server: without the key, backups cannot be restored.'
+                : 'Verify and restore ask for the private key; it is used only for that job and is not stored. Without the private key or two recovery shares (<code>wp bakkuappu key_restore</code>), backups made with this key cannot be restored.';
+            echo '</p></div>';
+        }
+        echo '</div>';
+
+        // Setup instructions: open while keys are missing, folded away once everything works
+        echo '<details class="bkp-setup"' . ($ready ? '' : ' open') . '><summary>' . ($ready ? 'Change or add keys' : 'Set up keys') . '</summary>';
+        echo '<div class="bkp-grid">';
 
         echo '<div class="bkp-card"><h3>Option A: master key</h3>';
         echo '<p class="bkp-desc">One key to encrypt and decrypt. Simple, but whoever takes over the server can read the backups with that key.</p>';
         echo '<pre class="bkp-console bkp-cmd">wp bakkuappu generate_key</pre>';
         echo '<p class="bkp-desc">Put the output as <code>BAKKUAPPU_MASTER_KEY</code> into the secrets file. <strong>Changing the key:</strong> enter the new key as <code>BAKKUAPPU_MASTER_KEY</code> and move the previous one to <code>BAKKUAPPU_OLD_KEYS</code>. New backups use the new key, older ones stay readable.</p></div>';
 
-        echo '<div class="bkp-card"><h3>Option B: public key (recommended)</h3>';
-        echo '<p class="bkp-desc">Only the public key is on the server: it can create backups but not read them. Only you have the private key (e.g. in a password manager). Even on a hacked server the backups stay unreadable. To verify or restore, Bakkuappu asks for the private key; it is used only for that job and is not stored.</p>';
-        echo '<pre class="bkp-console bkp-cmd">wp bakkuappu generate_keypair</pre>';
-        echo '<p class="bkp-desc">Put the public key as <code>BAKKUAPPU_PUBLIC_KEY</code> into the secrets file. An existing master key can stay: it is then only used to read older backups. <strong>If the private key is lost, the backups made with it can no longer be restored.</strong></p></div>';
+        echo '<div class="bkp-card"><h3>Option B: post-quantum public key (recommended)</h3>';
+        echo '<p class="bkp-desc">Only the public key is on the server: it can create backups but not read them. Only you have the private key (e.g. in a password manager). Even on a hacked server the backups stay unreadable. The key exchange is X-Wing (X25519 + ML-KEM-768), so backups copied today stay protected against future quantum computers. To verify or restore, Bakkuappu asks for the private key; it is used only for that job and is not stored.</p>';
+        echo '<pre class="bkp-console bkp-cmd">wp bakkuappu generate_keypair --pq --shares</pre>';
+        echo '<p class="bkp-desc">Put the public key as <code>BAKKUAPPU_PQ_PUBLIC_KEY</code> into the secrets file. Existing keys can stay: they are then only used to read older backups. <code>--shares</code> also prints three recovery shares of the private key: any two restore it (<code>wp bakkuappu key_restore</code>), one alone reveals nothing. <strong>If the private key and the shares are lost, the backups made with it can no longer be restored.</strong> Check the server with <code>wp bakkuappu pq_selftest</code>.</p></div>';
+
+        echo '<div class="bkp-card"><h3>Option C: classic public key</h3>';
+        echo '<p class="bkp-desc">Same as option B with X25519 only (<code>BAKKUAPPU_PUBLIC_KEY</code>), for servers where the post-quantum code cannot run.</p>';
+        echo '<pre class="bkp-console bkp-cmd">wp bakkuappu generate_keypair --shares</pre></div>';
 
         echo '<div class="bkp-card"><h3>Secrets file template</h3>';
         echo '<pre class="bkp-console">' . esc_html("<?php
@@ -399,10 +490,11 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 return [
     'BAKKUAPPU_MASTER_KEY' => '...64 hex characters...',
     // 'BAKKUAPPU_OLD_KEYS'  => ['...old key...'],
+    // 'BAKKUAPPU_PQ_PUBLIC_KEY' => '...base64...',
     // 'BAKKUAPPU_PUBLIC_KEY' => '...64 hex characters...',
 ];") . '</pre>';
         echo '<p class="bkp-desc">Permissions: <code>chmod 600</code>, owned by the PHP user of the site. The private key does <strong>not</strong> belong in this file.</p></div>';
-        echo '</div>';
+        echo '</div></details>';
     }
 
     private static function tabLog(string $vault): void
@@ -477,6 +569,7 @@ return [
                 $written = @file_put_contents($pkFile, $pk);
                 umask($old);
                 if ($written === false) wp_send_json_error(['message' => 'Temporary key file could not be created.']);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
                 @chmod($pkFile, 0600);
                 $args[] = '--private-key-file=' . $pkFile;
             }
@@ -486,7 +579,7 @@ return [
 
         [$ok, $message] = Background::start($args);
         if (!$ok) {
-            if (isset($pkFile)) @unlink($pkFile);
+            if (isset($pkFile)) wp_delete_file($pkFile);
             wp_send_json_error(['message' => $message]);
         }
         wp_send_json_success(['message' => $what . ' started in the background.']);
@@ -500,7 +593,7 @@ return [
         $vault = (new VaultManager())->getVaultPath();
         // Private key hand-over files that were never picked up (e.g. WP-CLI failed to start)
         foreach (glob($vault . DIRECTORY_SEPARATOR . 'bkp-pk-*.tmp') ?: [] as $stale) {
-            if (@filemtime($stale) < time() - 600) @unlink($stale);
+            if (@filemtime($stale) < time() - 600) wp_delete_file($stale);
         }
         $job = JobLog::latest($vault);
         $lines = [];
@@ -534,12 +627,14 @@ return [
         header('Content-Disposition: attachment; filename="' . basename($path) . '"');
         header('Content-Length: ' . (string) filesize($path));
         header('X-Content-Type-Options: nosniff');
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
         $h = fopen($path, 'rb');
         if ($h) {
             while (!feof($h)) {
-                echo fread($h, 1048576); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- binary download
+                echo fread($h, 1048576); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped, WordPress.WP.AlternativeFunctions.file_system_operations_fread -- binary download in 1 MB chunks
                 flush();
             }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- backup engine: chunked encrypted streams, atomic rename and restrictive permissions are not possible with WP_Filesystem
             fclose($h);
         }
         exit;
@@ -549,8 +644,10 @@ return [
     {
         self::check();
         $vault = (new VaultManager())->getVaultPath();
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- nonce and capability are verified in self::check()
         $path = BackupFile::resolve($vault, sanitize_file_name(wp_unslash($_POST['file'] ?? '')));
-        $ok = $path !== null && @unlink($path);
+        if ($path !== null) wp_delete_file($path);
+        $ok = $path !== null && !file_exists($path);
         wp_safe_redirect(self::url('backups', ['bkp_msg' => $ok ? 'deleted' : 'delete_fail']));
         exit;
     }
@@ -560,7 +657,7 @@ return [
         self::check();
         $back = fn(string $msg, string $detail = '') => wp_safe_redirect(self::url('backups', array_filter(['bkp_msg' => $msg, 'bkp_detail' => $detail])));
 
-        $f = $_FILES['bakkuappu_file'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- validated below
+        $f = $_FILES['bakkuappu_file'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput, WordPress.Security.NonceVerification.Missing -- validated below; nonce verified in self::check()
         if (!is_array($f) || !isset($f['error'], $f['tmp_name']) || is_array($f['error'])) { $back('upload_fail', 'No file.'); exit; }
         if ((int) $f['error'] !== UPLOAD_ERR_OK) {
             $why = in_array((int) $f['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true) ? 'The file is larger than the PHP upload limit.' : 'Error code ' . (int) $f['error'] . '.';
@@ -573,7 +670,7 @@ return [
             $name = BackupService::importUpload($f['tmp_name'], $vault, new BackupCrypto(KeyRing::get()));
             $back('uploaded', $name);
         } catch (\Throwable $e) {
-            @unlink($f['tmp_name']);
+            wp_delete_file($f['tmp_name']);
             $back('upload_fail', $e->getMessage());
         }
         exit;
@@ -582,7 +679,7 @@ return [
     public static function handleSaveSettings(): void
     {
         self::check();
-        $in = isset($_POST['bkp']) && is_array($_POST['bkp']) ? wp_unslash($_POST['bkp']) : []; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Settings::sanitize()
+        $in = isset($_POST['bkp']) && is_array($_POST['bkp']) ? wp_unslash($_POST['bkp']) : []; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- Settings::sanitize(); nonce verified in self::check()
         Settings::save($in);
         Scheduler::reschedule();
         wp_safe_redirect(self::url('settings', ['bkp_msg' => 'saved']));
