@@ -35,9 +35,11 @@
 .bkp-muted { color: #94a3b8; font-size: 12px; }
 .bkp-strong { font-weight: 700; font-size: 13px; }
 
-.bkp-kv { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; font-size: 12px; }
-.bkp-kv .k { font-weight: 650; }
-.bkp-kv .v { text-align: right; }
+.bkp-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 20px; font-size: 12px; align-items: baseline; }
+.bkp-kv .k { font-weight: 650; white-space: nowrap; }
+.bkp-kv .v { text-align: right; overflow-wrap: anywhere; }
+.bkp-kv .v code { font-size: 11px; padding: 1px 5px; border-radius: 4px; background: var(--bkp-bg); }
+.bkp-sub { display: inline-block; margin-top: 3px; font-size: 11px; color: var(--bkp-muted); }
 .bkp-ok { color: var(--bkp-success); font-weight: 700; }
 .bkp-bad { color: var(--bkp-danger); font-weight: 700; }
 
@@ -128,3 +130,13 @@
 .bkp-setup > summary::before { content: '▸ '; color: var(--bkp-primary); }
 .bkp-setup[open] > summary::before { content: '▾ '; }
 .bkp-setup > summary:hover { border-color: var(--bkp-primary); color: var(--bkp-primary); }
+
+/* Overview: narrow action card, wide status card with grouped rows */
+.bkp-grid.bkp-overview { grid-template-columns: minmax(300px, 1fr) minmax(0, 2fr); }
+.bkp-overview > .bkp-card:not(.bkp-status) { align-self: start; }
+.bkp-status { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 4px 28px; }
+.bkp-status > h3 { grid-column: 1 / -1; }
+.bkp-kv-group { padding: 2px 0 8px; }
+.bkp-kv-title { font-size: 11px; font-weight: 700; color: var(--bkp-primary); text-transform: uppercase; letter-spacing: .5px; margin: 0 0 8px; }
+.bkp-overview > .bkp-jobs, .bkp-overview > .bkp-card.bkp-console-card { grid-column: 1 / -1; }
+@media (max-width: 1100px) { .bkp-grid.bkp-overview { grid-template-columns: 1fr; } }

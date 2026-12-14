@@ -19,7 +19,7 @@ final class Settings
     ];
 
     /**
-     * @return array{schedule:string,schedule_type:string,schedule_day:int,schedule_time:string,excludes:list<string>,email:string,email_to:string,keep_db:int,keep_files:int,keep_prerestore:int}
+     * @return array{schedule:string,schedule_type:string,schedule_day:int,schedule_time:string,excludes:list<string>,email:string,email_to:string,keep_db:int,keep_files:int,keep_prerestore:int,inc_schedule:string,inc_time:string,inc_full_days:int}
      */
     public static function defaults(): array
     {
@@ -35,6 +35,10 @@ final class Settings
             'keep_db'         => 0,
             'keep_files'      => 0,
             'keep_prerestore' => 0,
+            // Incremental files backups: own schedule, new full backup after N days (0 = never)
+            'inc_schedule'  => 'off',     // off | daily
+            'inc_time'      => '04:30',   // site time HH:MM
+            'inc_full_days' => 30,
         ];
     }
 
@@ -77,6 +81,10 @@ final class Settings
         foreach (['keep_db', 'keep_files', 'keep_prerestore'] as $k) {
             $out[$k] = max(0, min(999, (int) ($in[$k] ?? $d[$k])));
         }
+        $out['inc_schedule'] = in_array($in['inc_schedule'] ?? '', ['off', 'daily'], true) ? $in['inc_schedule'] : $d['inc_schedule'];
+        $incTime = (string) ($in['inc_time'] ?? '');
+        $out['inc_time'] = preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $incTime) ? $incTime : $d['inc_time'];
+        $out['inc_full_days'] = max(0, min(365, (int) ($in['inc_full_days'] ?? $d['inc_full_days'])));
         return $out;
     }
 

@@ -115,6 +115,8 @@ final class BackupCrypto
         ] + $header;
         // Files backups with folders outside wp-content record them (authenticated with the header)
         if (isset($meta['layout']) && is_array($meta['layout'])) $header['layout'] = $meta['layout'];
+        // Incremental files backups: chain id and position (authenticated with the header)
+        if (isset($meta['chain']) && is_array($meta['chain'])) $header['chain'] = ['id' => (string) $meta['chain']['id'], 'seq' => (int) $meta['chain']['seq']];
 
         $json = (string) wp_json_encode($header, JSON_UNESCAPED_SLASHES);
         $prefix = self::MAGIC . chr($mode === 'pq' ? self::VERSION_PQ : self::VERSION) . pack('N', strlen($json)) . $json;

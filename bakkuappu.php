@@ -3,7 +3,7 @@
  * Plugin Name: Bakkuappu
  * Plugin URI: https://anime-mitsuketa.tokyo/
  * Description: High-performance, modular backup and restore system with XChaCha20-Poly1305 stream encryption (libsodium), optionally with post-quantum keys (X-Wing).
- * Version: 2.0.5
+ * Version: 2.0.6
  * Author: Saguya
  * Requires at least: 7.1
  * Requires PHP: 8.4
@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('BAKKUAPPU_VERSION', '2.0.5');
+define('BAKKUAPPU_VERSION', '2.0.6');
 define('BAKKUAPPU_FILE', __FILE__);
 
 // Simple native autoloader for the src/ structure

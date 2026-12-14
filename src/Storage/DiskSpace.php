@@ -15,8 +15,14 @@ final class DiskSpace
 
     public static function free(string $path): ?int
     {
-        $free = @disk_free_space($path);
-        return $free === false ? null : (int) $free;
+        $free = function_exists('disk_free_space') ? @disk_free_space($path) : false;
+        if ($free !== false) return (int) $free;
+        // disk_free_space is often disabled (disable_functions): ask df instead
+        if (Process::which('df') === null) return null;
+        $r = Process::capture('df -Pk ' . escapeshellarg($path) . ' 2>/dev/null');
+        if ($r === null || $r[0] !== 0) return null;
+        $line = preg_split('/\s+/', trim((string) end($r[1])));
+        return isset($line[3]) && ctype_digit($line[3]) ? (int) $line[3] * 1024 : null;
     }
 
     /**
@@ -25,8 +31,19 @@ final class DiskSpace
      */
     public static function estimate(string $vaultPath, string $kind): ?int
     {
+        $increments = [];
         foreach (BackupFile::all($vaultPath) as $b) {
-            if ($b['kind'] === $kind) return (int) ($b['size'] * 1.2);
+            $seq = (int) ($b['header']['chain']['seq'] ?? 0);
+            if ($kind === 'files-inc') {
+                if ($b['kind'] === 'files' && $seq > 0) $increments[] = $b['size'];
+                continue;
+            }
+            // A full files backup is estimated from a full one, not from a small increment
+            if ($b['kind'] === $kind && $seq === 0) return (int) ($b['size'] * 1.2);
+        }
+        if ($kind === 'files-inc') {
+            // Twice the largest of the last increments; unknown before the first increment
+            return $increments !== [] ? (int) (max(array_slice($increments, 0, 5)) * 2) : null;
         }
         if ($kind === 'db') {
             global $wpdb;

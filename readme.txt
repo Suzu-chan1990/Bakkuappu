@@ -4,7 +4,7 @@ Tags: backup, restore, encryption, database, wp-cli
 Requires at least: 7.1
 Tested up to: 7.3
 Requires PHP: 8.4
-Stable tag: 2.0.5
+Stable tag: 2.0.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,6 +24,7 @@ Nothing is ever written to disk unencrypted: the database dump and the file arch
 * **Restore with safety net:** Every backup is fully decrypted and verified before anything is changed. By default, a safety backup of the current state is created first.
 * **Public key mode (optional):** The server can create backups but cannot read them.
 * **Post-quantum keys (recommended):** X-Wing (X25519 + ML-KEM-768) for the public key mode, so backups copied today stay protected against future quantum computers.
+* **Incremental files backups:** only new and changed files, ideal for large upload folders.
 * **Recovery shares:** Any key can be split into three shares (2 of 3), e.g. for a drawer, a safe and a trusted person.
 * **Key rotation:** Old keys stay usable for reading older backups.
 * **Tamper protection:** A modified header, a truncated file or a wrong key is detected.
@@ -88,6 +89,11 @@ With two of the three recovery shares, `wp bakkuappu key_restore` gives the key 
 Yes: `wp bakkuappu restore --file=<file>`. A backup can also be decrypted to a plain SQL file or tar archive with `wp bakkuappu decrypt`.
 
 == Changelog ==
+
+= 2.0.6 =
+* Incremental files backups: `wp bakkuappu run --type=incremental` (or "Files: changes only" in the admin) backs up only files that are new or changed since the previous files backup. A full files backup starts a chain; a restore applies the full backup and every increment up to the chosen one.
+* Own daily schedule for incremental backups, and a new full files backup after a set number of days.
+* Retention counts a full backup with its increments as one; the current chain is never deleted. A chain with a missing backup is refused for restore, and the next incremental backup starts a new chain.
 
 = 2.0.5 =
 * Post-quantum keys: `wp bakkuappu generate_keypair --pq` creates an X-Wing key pair (X25519 + ML-KEM-768); with `BAKKUAPPU_PQ_PUBLIC_KEY` new backups use it (format v3). Same library and construction as Tegatai Secure.

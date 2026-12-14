@@ -7,6 +7,7 @@ use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Database\DbDumper;
 use Bakkuappu\Database\DbRestorer;
 use Bakkuappu\Storage\BackupFile;
+use Bakkuappu\Storage\Chain;
 use Bakkuappu\Storage\DiskSpace;
 use Bakkuappu\Storage\Retention;
 use Bakkuappu\Storage\FileLayout;
@@ -35,7 +36,11 @@ final class BackupService
     public function backup(string $type, string $label = ''): array
     {
         $created = [];
-        $kinds = $type === 'full' ? ['db', 'files'] : [$type];
+        $kinds = match ($type) {
+            'full' => ['db', 'files'],
+            'incremental' => ['files-inc'],
+            default => [$type],
+        };
         $this->checkSpace($kinds);
 
         if ($type === 'db' || $type === 'full') {
@@ -48,16 +53,33 @@ final class BackupService
             $this->job->log(sprintf('Database backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
             $this->verifyCreated($name, $streamKey);
         }
-        if ($type === 'files' || $type === 'full') {
+        if ($type === 'files' || $type === 'full' || $type === 'incremental') {
             $layout = FileLayout::current();
-            $this->job->log('Packing ' . implode(', ', FileLayout::paths($layout)) . ' and encrypting it directly ...');
+            // Every regular files backup belongs to a chain: a full one starts a new chain,
+            // an incremental one continues it. Safety backups before a restore stay outside.
+            $chainStore = new Chain($this->vaultPath);
+            $plan = null;
+            if ($label !== 'prerestore') {
+                $plan = $chainStore->begin($type === 'incremental', $layout, Settings::get()['inc_full_days']);
+                if ($type === 'incremental' && $plan['seq'] === 0) {
+                    $this->job->log('Incremental backup not possible (' . $plan['reason'] . '): a full files backup starts a new chain.');
+                }
+            }
+            $what = $plan !== null && $plan['seq'] > 0 ? 'changes since the last files backup (chain ' . $plan['id'] . ', #' . $plan['seq'] . ')' : implode(', ', FileLayout::paths($layout));
+            $this->job->log('Packing ' . $what . ' and encrypting it directly ...');
             $name = BackupFile::name('files', $label);
             $start = microtime(true);
-            $streamKey = (new FilePacker())->packAndEncrypt($layout, $this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, Settings::get()['excludes'], $this->vaultPath);
-            $this->job->addFile($name);
-            $created[] = $name;
-            $this->job->log(sprintf('Files backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
-            $this->verifyCreated($name, $streamKey);
+            try {
+                $streamKey = (new FilePacker())->packAndEncrypt($layout, $this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, Settings::get()['excludes'], $this->vaultPath, $plan);
+                $this->job->addFile($name);
+                $created[] = $name;
+                $this->job->log(sprintf('Files backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
+                $this->verifyCreated($name, $streamKey);
+            } catch (\Throwable $e) {
+                if ($plan !== null) $chainStore->abort($plan);
+                throw $e;
+            }
+            if ($plan !== null) $chainStore->commit($plan, $name, $layout);
         }
 
         // Only after everything succeeded: old backups are never deleted for a failed one
@@ -80,7 +102,7 @@ final class BackupService
             $c = DiskSpace::check($this->vaultPath, $kind);
             $free = $c['free'];
             if ($c['needed'] === null) {
-                $this->job->log('Disk space: size of the ' . ($kind === 'db' ? 'database' : 'files') . ' backup could not be estimated, check skipped.');
+                $this->job->log('Disk space: size of the ' . match ($kind) { 'db' => 'database', 'files-inc' => 'incremental files', default => 'files' } . ' backup could not be estimated, check skipped.');
                 continue;
             }
             $needed += $c['needed'];
@@ -150,9 +172,16 @@ final class BackupService
             $this->job->log('Note: the backup comes from ' . ($header['site'] ?? '?') . ', this website is ' . BackupCrypto::siteId() . '. URLs are not changed.');
         }
 
-        $this->verify($path);
+        // Incremental files backups need their whole chain: full backup + every increment
+        $parts = $info['kind'] === 'files' ? Chain::restoreList($this->vaultPath, basename($path)) : [['name' => basename($path), 'path' => $path, 'seq' => 0]];
+        if (count($parts) > 1) {
+            $this->job->log('Incremental backup: restoring the chain of ' . count($parts) . ' backups (full backup + ' . (count($parts) - 1) . ' increments).');
+        }
+        foreach ($parts as $part) {
+            $this->verify($part['path']);
+        }
         // Files: check before anything changes that the folders of the backup exist here
-        $target = $info['kind'] === 'files' ? FileLayout::restoreTarget(BackupCrypto::readHeader($path)) : null;
+        $target = $info['kind'] === 'files' ? FileLayout::restoreTarget(BackupCrypto::readHeader($parts[0]['path'])) : null;
 
         if ($safetyBackup) {
             $this->job->log('Safety backup of the current state before restoring ...');
@@ -168,8 +197,10 @@ final class BackupService
             wp_cache_flush();
             $this->job->log(sprintf('Database restored (%.1f s).', microtime(true) - $start));
         } else {
-            $this->job->log('Extracting files into ' . implode(', ', FileLayout::paths($target)) . ' ...');
-            (new FileRestorer())->restore($path, $target, $this->crypto, $this->vaultPath);
+            foreach ($parts as $part) {
+                $this->job->log('Extracting ' . $part['name'] . ($part['seq'] > 0 ? ' (#' . $part['seq'] . ')' : '') . ' into ' . implode(', ', FileLayout::paths($target)) . ' ...');
+                (new FileRestorer())->restore($part['path'], $target, $this->crypto, $this->vaultPath);
+            }
             $this->job->log(sprintf('Files restored (%.1f s). Existing files were overwritten, files that are not in the backup were kept.', microtime(true) - $start));
         }
     }

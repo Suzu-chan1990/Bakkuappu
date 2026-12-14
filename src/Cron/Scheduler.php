@@ -16,15 +16,21 @@ use Bakkuappu\Support\Settings;
 final class Scheduler
 {
     public const string HOOK = 'bakkuappu_scheduled_backup';
+    /** Second schedule: daily incremental files backup */
+    public const string HOOK_INC = 'bakkuappu_scheduled_incremental';
 
     public static function init(): void
     {
         add_action(self::HOOK, [self::class, 'runScheduled']);
+        add_action(self::HOOK_INC, [self::class, 'runIncremental']);
         // Repair a missing event (e.g. after a database restore or a manual cron cleanup)
         add_action('init', static function (): void {
             $s = Settings::get();
             if ($s['schedule'] !== 'off' && !wp_next_scheduled(self::HOOK)) {
                 self::reschedule();
+            }
+            if ($s['inc_schedule'] !== 'off' && !wp_next_scheduled(self::HOOK_INC)) {
+                self::rescheduleIncremental();
             }
         });
     }
@@ -62,6 +68,32 @@ final class Scheduler
     public static function unschedule(): void
     {
         wp_clear_scheduled_hook(self::HOOK);
+        wp_clear_scheduled_hook(self::HOOK_INC);
+    }
+
+    /** Next incremental run (daily at inc_time, site time), or null when off. */
+    public static function nextIncremental(?array $settings = null, ?int $now = null): ?int
+    {
+        $s = $settings ?? Settings::get();
+        if ($s['inc_schedule'] === 'off') return null;
+        return self::nextRun(['schedule' => 'daily', 'schedule_time' => $s['inc_time'], 'schedule_day' => 0] + $s, $now);
+    }
+
+    public static function rescheduleIncremental(): void
+    {
+        wp_clear_scheduled_hook(self::HOOK_INC);
+        $next = self::nextIncremental();
+        if ($next !== null) {
+            wp_schedule_single_event($next, self::HOOK_INC);
+        }
+    }
+
+    public static function runIncremental(): void
+    {
+        $s = Settings::get();
+        self::rescheduleIncremental(); // next run first, so a failure does not stop the schedule
+        if ($s['inc_schedule'] === 'off') return;
+        self::startJob('incremental');
     }
 
     public static function runScheduled(): void
@@ -70,14 +102,22 @@ final class Scheduler
         self::reschedule(); // next run first, so a failure does not stop the schedule
         if ($s['schedule'] === 'off') return;
 
-        [$ok, $message] = Background::start(['run', '--type=' . $s['schedule_type'], '--trigger=schedule']);
+        self::startJob($s['schedule_type']);
+    }
+
+    /**
+     * Starts a scheduled backup in the background; if WP-CLI cannot be started, the failure
+     * is logged like a failed job and reported.
+     */
+    private static function startJob(string $type): void
+    {
+        [$ok, $message] = Background::start(['run', '--type=' . $type, '--trigger=schedule']);
         if ($ok) return;
 
-        // Could not start WP-CLI: record it like a failed job and notify
         try {
             $vault = (new VaultManager())->ensureVaultExists();
             $log = new JobLog($vault);
-            if ($log->start('backup', $s['schedule_type'], 'schedule')) {
+            if ($log->start('backup', $type, 'schedule')) {
                 $log->log('ERROR: the scheduled backup could not be started. ' . $message);
                 Notifier::jobFinished($log->finish(false, $message));
             }

@@ -139,13 +139,14 @@ class BackupCommand extends WP_CLI_Command
      * ## OPTIONS
      *
      * [--type=<type>]
-     * : full, db or files.
+     * : full, db, files or incremental (files changed since the previous files backup; the first run is a full files backup).
      * ---
      * default: full
      * options:
      *   - full
      *   - db
      *   - files
+     *   - incremental
      * ---
      *
      * [--trigger=<trigger>]
@@ -267,9 +268,10 @@ class BackupCommand extends WP_CLI_Command
                 'format' => ($h['format'] ?? 0) === 2 ? match ($h['mode'] ?? '') { 'pq' => 'v3 post-quantum', 'sealed' => 'v2 public-key', default => 'v2 symmetric' } : 'v1',
                 'key_id' => (string) ($h['key_id'] ?? ''),
                 'site'   => (string) ($h['site'] ?? ''),
+                'chain'  => isset($h['chain']['id']) ? $h['chain']['id'] . ' ' . ((int) $h['chain']['seq'] === 0 ? 'full' : '#' . (int) $h['chain']['seq']) : '',
             ];
         }
-        \WP_CLI\Utils\format_items($assoc_args['format'] ?? 'table', $rows, ['name', 'type', 'date', 'label', 'size', 'format', 'key_id', 'site']);
+        \WP_CLI\Utils\format_items($assoc_args['format'] ?? 'table', $rows, ['name', 'type', 'date', 'label', 'size', 'chain', 'format', 'key_id', 'site']);
     }
 
     /**

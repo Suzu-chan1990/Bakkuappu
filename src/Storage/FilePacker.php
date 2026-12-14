@@ -22,8 +22,10 @@ readonly class FilePacker
      *
      * @param array{root:string,members:list<string>,multi:bool} $layout
      * @param list<string> $excludes patterns relative to wp-content
+     * @param array{id:string,seq:int,snar:string}|null $chain incremental chain (see Chain): tar
+     *        writes the snapshot and packs only what changed since the previous chain member
      */
-    public function packAndEncrypt(array $layout, string $destEncFile, BackupCrypto $crypto, array $excludes = [], ?string $tmpDir = null): string
+    public function packAndEncrypt(array $layout, string $destEncFile, BackupCrypto $crypto, array $excludes = [], ?string $tmpDir = null, ?array $chain = null): string
     {
         $tar = Process::which('tar');
         if ($tar === null) {
@@ -31,6 +33,11 @@ readonly class FilePacker
         }
 
         $command = [$tar, '-c', '-C', $layout['root']];
+        if ($chain !== null) {
+            // Device numbers can change (reboot, LVM); without this, tar would pack everything again
+            $command[] = '--listed-incremental=' . $chain['snar'];
+            $command[] = '--no-check-device';
+        }
         foreach (FileLayout::excludes($excludes, $layout) as $ex) {
             $command[] = '--exclude=' . $ex;
         }
@@ -44,6 +51,7 @@ readonly class FilePacker
         }
         $meta = ['kind' => 'files'];
         if ($layout['multi']) $meta['layout'] = ['members' => $layout['members']];
+        if ($chain !== null) $meta['chain'] = ['id' => $chain['id'], 'seq' => $chain['seq']];
 
         $process = new Process($command, $tmpDir ?? dirname($destEncFile));
         try {

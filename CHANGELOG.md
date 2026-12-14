@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.6 – Incremental Files Backups
+
+- **Incremental files backups:** New backup type `incremental` (`wp bakkuappu run --type=incremental`, admin button "Files: changes only"). GNU tar (`--listed-incremental`, `--no-check-device`) packs only files that are new or changed since the previous files backup. A full files backup starts a chain (#0), every increment continues it (#1, #2, ...); chain id and position are stored in the authenticated header.
+- **Snapshot handling:** The tar snapshot lives in the vault (`chain-<id>.snar`, 0600, file names and times only). Each run works on a copy that replaces the snapshot only after the new backup was verified, so a failed run never breaks the chain.
+- **New chain automatically** when there is no chain yet, a backup of the chain was deleted, the site's folders changed, or the chain is older than the configured number of days (default 30).
+- **Restore:** Restoring an increment verifies and extracts the full backup and every increment up to it, in order. Files deleted on the site are not removed by a restore (excluded folders such as cache or a vault in uploads stay untouched). An incomplete chain is refused.
+- **Schedule:** Second, daily schedule for incremental backups with its own time; the Overview shows the next run and the current chain.
+- **Retention:** A full backup with its increments counts as one files backup; chains are only deleted as a whole, the current chain never.
+- **Disk space check:** Full files backups are estimated from the last full one (not from an increment), increments from the last increments.
+
 ## 2.0.5 – Post-Quantum Keys and Recovery Shares
 
 - **Post-quantum public key mode:** `wp bakkuappu generate_keypair --pq` creates an X-Wing key pair (X25519 + ML-KEM-768). With `BAKKUAPPU_PQ_PUBLIC_KEY`, every backup gets a fresh encapsulation; the stream key is derived with HKDF-SHA256 (bound to the KEM ciphertext). Same library (paragonie/pqcrypto_compat, bundled in `lib/pqcrypto-compat`) and construction as Tegatai Secure 2.3. Takes precedence over `BAKKUAPPU_PUBLIC_KEY`.

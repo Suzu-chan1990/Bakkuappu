@@ -260,6 +260,24 @@ The Overview tab shows which folders the files backup covers.
 
 ---
 
+# ➕ Incremental Files Backups
+
+For large upload folders, back up only what changed:
+
+```bash
+wp bakkuappu run --type=files         # full files backup, starts a new chain
+wp bakkuappu run --type=incremental   # only new and changed files since the previous files backup
+```
+
+* The first incremental run without a chain is a full files backup.
+* A new chain starts automatically after the number of days set in **Settings → Incremental files backup** (default 30), or when a backup of the chain was deleted or the site's folders changed.
+* The same settings card has a separate **daily schedule** for incremental backups. Choose a time that does not overlap with the main schedule: only one job runs at a time.
+* **Restore:** choose any backup of a chain; Bakkuappu verifies and extracts the full backup and every increment up to it. Files deleted on the site after the full backup are not removed by a restore.
+* **Retention:** a full backup with its increments counts as one files backup. Chains are deleted only as a whole, the current chain never. Do not delete single backups of a chain by hand: later increments need every backup before them.
+* GNU tar keeps a snapshot of the backed-up files in the vault (`chain-<id>.snar`): file names, sizes and times, no contents. It is not encrypted, because the server needs it for the next run also in public key mode.
+
+---
+
 # 📄 Backup File Format (v2 / v3)
 
 ```

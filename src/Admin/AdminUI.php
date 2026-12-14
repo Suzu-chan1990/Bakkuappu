@@ -216,45 +216,68 @@ final class AdminUI
         $total = array_sum(array_column($backups, 'size'));
         $wp = Background::wpCli();
 
-        echo '<div class="bkp-grid">';
+        echo '<div class="bkp-grid bkp-overview">';
 
         echo '<div class="bkp-card"><h3>Start backup</h3>';
         echo '<p class="bkp-desc">Runs in the background via WP-CLI. Progress below under "Current job".</p>';
         echo '<div class="bkp-actions">';
-        foreach (['full' => 'Full backup', 'db' => 'Database only', 'files' => 'Files only'] as $type => $label) {
+        foreach (['full' => 'Full backup', 'db' => 'Database only', 'files' => 'Files only', 'incremental' => 'Files: changes only'] as $type => $label) {
             echo '<button type="button" class="button ' . ($type === 'full' ? 'button-primary' : 'button-secondary') . ' bkp-start" data-kind="backup" data-type="' . esc_attr($type) . '"' . (self::hasKey() ? '' : ' disabled') . '>' . esc_html($label) . '</button>';
         }
         echo '</div></div>';
 
-        echo '<div class="bkp-card"><h3>Status</h3><div class="bkp-kv">';
+        echo '<div class="bkp-card bkp-status"><h3>Status</h3>';
         $ring = KeyRing::get();
-        if ($ring->mode() === 'pq') {
-            self::kv('Encryption', '<span class="bkp-ok">post-quantum public key</span>');
-            self::kv('Key ID', esc_html($ring->currentId()));
-        } elseif ($ring->mode() === 'sealed') {
-            self::kv('Encryption', '<span class="bkp-ok">public key</span>');
-            self::kv('Key ID', esc_html(KeyRing::id((string) $ring->publicKey(), true)));
-        } elseif ($ring->master() !== null) {
-            self::kv('Encryption', '<span class="bkp-ok">master key</span>');
-            self::kv('Key ID', esc_html(KeyRing::id($ring->master())));
-        } else {
-            self::kv('Encryption', '<span class="bkp-bad">no key</span>');
-        }
+
+        // Encryption
+        echo '<div class="bkp-kv-group"><div class="bkp-kv-title">Encryption</div><div class="bkp-kv">';
+        [$modeLabel, $modeId] = match (true) {
+            $ring->mode() === 'pq' => ['<span class="bkp-ok">post-quantum public key</span>', $ring->currentId()],
+            $ring->mode() === 'sealed' => ['<span class="bkp-ok">public key</span>', KeyRing::id((string) $ring->publicKey(), true)],
+            $ring->master() !== null => ['<span class="bkp-ok">master key</span>', KeyRing::id($ring->master())],
+            default => ['<span class="bkp-bad">no key</span>', ''],
+        };
+        self::kv('Mode', $modeLabel);
+        if ($modeId !== '') self::kv('Key ID', '<code>' . esc_html($modeId) . '</code>');
         self::kv('WP-CLI', $wp ? '<span class="bkp-ok">found</span>' : '<span class="bkp-bad">not found</span>');
-        self::kv('Last database backup', $lastDb ? esc_html(wp_date('Y-m-d H:i', $lastDb['time'])) : '–');
-        self::kv('Last files backup', $lastFiles ? esc_html(wp_date('Y-m-d H:i', $lastFiles['time'])) : '–');
-        // Folders of the files backup: wp-content, plus plugins/uploads kept outside it
-        $layout = FileLayout::current();
-        self::kv('Files backup covers', implode('<br>', array_map(static fn (string $p): string => '<code>' . esc_html($p) . '</code>', FileLayout::paths($layout))));
-        self::kv('Backups in the vault', esc_html(count($backups) . ' · ' . size_format($total)));
-        $free = is_dir($vault) ? DiskSpace::free($vault) : null;
-        self::kv('Free space (vault)', $free !== null ? esc_html(size_format($free)) : '–');
+        echo '</div></div>';
+
+        // Backups
         $keep = [];
         if ($settings['keep_db'] > 0) $keep[] = $settings['keep_db'] . ' database';
         if ($settings['keep_files'] > 0) $keep[] = $settings['keep_files'] . ' files';
-        self::kv('Retention', $keep ? esc_html('last ' . implode(' / ', $keep)) : 'keep all');
+        echo '<div class="bkp-kv-group"><div class="bkp-kv-title">Backups</div><div class="bkp-kv">';
+        self::kv('Last database backup', $lastDb ? esc_html(wp_date('Y-m-d H:i', $lastDb['time'])) : '–');
+        self::kv('Last files backup', $lastFiles ? esc_html(wp_date('Y-m-d H:i', $lastFiles['time'])) : '–');
         self::kv('Next scheduled backup', $next ? esc_html(wp_date('Y-m-d H:i', $next) . ' (' . $settings['schedule_type'] . ')') : 'schedule off');
-        echo '</div><p class="bkp-mini">Vault: <code>' . esc_html($vault) . '</code></p></div>';
+        $nextInc = wp_next_scheduled(Scheduler::HOOK_INC);
+        if ($settings['inc_schedule'] !== 'off' || $nextInc) {
+            self::kv('Next incremental backup', $nextInc ? esc_html(wp_date('Y-m-d H:i', $nextInc)) : '–');
+        }
+        $chain = (new \Bakkuappu\Storage\Chain($vault))->state();
+        if ($chain !== null) {
+            self::kv('Current files chain', esc_html('full backup + ' . $chain['seq'] . ' increment' . ($chain['seq'] === 1 ? '' : 's') . ', since ' . wp_date('Y-m-d', $chain['started'])));
+        }
+        self::kv('Retention', $keep ? esc_html('last ' . implode(' / ', $keep)) : 'keep all');
+        echo '</div></div>';
+
+        // Storage
+        echo '<div class="bkp-kv-group"><div class="bkp-kv-title">Storage</div><div class="bkp-kv">';
+        $vaultOk = is_dir($vault);
+        self::kv('Vault', '<code>' . esc_html($vault) . '</code>' . ($vaultOk ? '' : '<br><span class="bkp-bad">not reachable for PHP (missing, no permission or outside open_basedir)</span>'));
+        self::kv('Backups in the vault', esc_html(count($backups) . ' · ' . size_format($total)));
+        $free = $vaultOk ? DiskSpace::free($vault) : null;
+        self::kv('Free space', $free !== null ? esc_html(size_format($free)) : '–');
+        // Folders of the files backup: wp-content, plus plugins/uploads kept outside it
+        $layout = FileLayout::current();
+        if ($layout['multi']) {
+            $names = array_map(static fn (string $m): string => '<code>' . esc_html(substr($m, 2)) . '</code>', $layout['members']);
+            self::kv('Files backup covers', implode(' ', $names) . '<br><span class="bkp-sub">in ' . esc_html($layout['root']) . '</span>');
+        } else {
+            self::kv('Files backup covers', '<code>' . esc_html(basename($layout['root'])) . '</code><br><span class="bkp-sub">' . esc_html($layout['root']) . '</span>');
+        }
+        echo '</div></div>';
+        echo '</div>';
 
         self::jobConsole();
         echo '</div>';
@@ -262,7 +285,7 @@ final class AdminUI
 
     private static function kv(string $k, string $vHtml): void
     {
-        echo '<div class="k">' . esc_html($k) . '</div><div class="v">' . wp_kses($vHtml, ['span' => ['class' => true]]) . '</div>';
+        echo '<div class="k">' . esc_html($k) . '</div><div class="v">' . wp_kses($vHtml, ['span' => ['class' => true], 'code' => [], 'br' => []]) . '</div>';
     }
 
     private static function tabBackups(string $vault): void
@@ -282,7 +305,14 @@ final class AdminUI
                 $download = wp_nonce_url(add_query_arg(['action' => 'bakkuappu_download', 'file' => $b['name']], admin_url('admin-post.php')), 'bakkuappu_admin');
                 echo '<tr>';
                 echo '<td>' . esc_html(wp_date('Y-m-d H:i:s', $b['time'])) . '</td>';
-                echo '<td><span class="bkp-type bkp-type-' . esc_attr($b['kind']) . '">' . esc_html($b['kind'] === 'db' ? 'Database' : 'Files') . '</span></td>';
+                $seq = isset($b['header']['chain']['seq']) ? (int) $b['header']['chain']['seq'] : null;
+                echo '<td><span class="bkp-type bkp-type-' . esc_attr($b['kind']) . '">' . esc_html($b['kind'] === 'db' ? 'Database' : 'Files') . '</span>';
+                // Incremental chains: full backup (base) or increment number
+                if ($seq !== null) {
+                    $chainTitle = 'Chain ' . (string) ($b['header']['chain']['id'] ?? '');
+                    echo ' <span class="bkp-tag" title="' . esc_attr($chainTitle) . '">' . esc_html($seq === 0 ? 'Full' : 'Changes #' . $seq) . '</span>';
+                }
+                echo '</td>';
                 echo '<td>' . esc_html($labels[$b['label']] ?? $b['label']) . '</td>';
                 echo '<td>' . esc_html(size_format($b['size'])) . '</td>';
                 $h = $b['header'] ?? [];
@@ -307,8 +337,8 @@ final class AdminUI
                 // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
                 echo '<button type="button" class="button button-secondary bkp-verify"' . $attrs . ($readable ? '' : ' disabled') . '>Verify</button>';
                 // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
-                echo '<button type="button" class="button button-secondary bkp-restore"' . $attrs . ' data-label="' . esc_attr(($b['kind'] === 'db' ? 'Database' : 'Files (wp-content)') . ' from ' . wp_date('Y-m-d H:i', $b['time'])) . '"' . ($readable ? '' : ' disabled') . '>Restore</button>';
-                echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" class="bkp-inline" onsubmit="return confirm(\'Really delete this backup?\');">';
+                echo '<button type="button" class="button button-secondary bkp-restore"' . $attrs . ' data-label="' . esc_attr(($b['kind'] === 'db' ? 'Database' : ($seq ? 'Files (full backup + ' . $seq . ' increments)' : 'Files')) . ' from ' . wp_date('Y-m-d H:i', $b['time'])) . '"' . ($readable ? '' : ' disabled') . '>Restore</button>';
+                echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" class="bkp-inline" onsubmit="return confirm(\'' . esc_js($seq !== null ? 'Really delete this backup? Later increments of the same chain can no longer be restored without it.' : 'Really delete this backup?') . '\');">';
                 wp_nonce_field('bakkuappu_admin');
                 echo '<input type="hidden" name="action" value="bakkuappu_delete"><input type="hidden" name="file" value="' . esc_attr($b['name']) . '">';
                 echo '<button type="submit" class="button button-secondary bkp-danger">Delete</button></form>';
@@ -377,6 +407,18 @@ final class AdminUI
         echo '<p class="bkp-desc">The schedule uses WP-Cron and starts WP-CLI in the background. WP-Cron only runs when the website is visited or a system cron runs <code>wp cron event run --due-now</code>. Alternatively directly via system cron: <code>wp bakkuappu run --type=full</code>.</p>';
         echo '</div>';
 
+        echo '<div class="bkp-card"><h3>Incremental files backup</h3>';
+        echo '<p class="bkp-desc">Backs up only the files that are new or changed since the previous files backup - minutes instead of hours for large upload folders. The first run, and each run after the interval below, is a full files backup that starts a new chain. A restore applies the full backup and every increment up to the chosen one; files deleted on the site are not removed by a restore.</p>';
+        echo '<label class="bkp-label">Automatic incremental backup</label><select name="bkp[inc_schedule]" class="bkp-input">';
+        foreach (['off' => 'Off', 'daily' => 'Daily'] as $v => $l) {
+            echo '<option value="' . esc_attr($v) . '"' . selected($s['inc_schedule'], $v, false) . '>' . esc_html($l) . '</option>';
+        }
+        echo '</select>';
+        echo '<label class="bkp-label">Time (site time zone)</label><input type="time" name="bkp[inc_time]" value="' . esc_attr($s['inc_time']) . '" class="bkp-input">';
+        echo '<label class="bkp-label">New full files backup after (days, 0 = never)</label><input type="number" min="0" max="365" name="bkp[inc_full_days]" value="' . (int) $s['inc_full_days'] . '" class="bkp-input">';
+        echo '<p class="bkp-desc">Choose a time that does not overlap with the schedule above: only one job runs at a time. Manually: <code>wp bakkuappu run --type=incremental</code>.</p>';
+        echo '</div>';
+
         echo '<div class="bkp-card"><h3>Exclusions (files backup)</h3>';
         echo '<p class="bkp-desc">One tar pattern per line, relative to <code>wp-content</code>. <code>./cache</code> = only the folder directly in wp-content, <code>cache</code> = every folder with this name, <code>*.log</code> = all .log files. The vault and unfinished files (*.part) are always excluded. Plugin and upload folders outside wp-content (WP_PLUGIN_DIR, UPLOADS) are backed up as well; patterns without <code>./</code> also apply there.</p>';
         echo '<textarea name="bkp[excludes]" class="bkp-input bkp-textarea" rows="9">' . esc_textarea(implode("\n", $s['excludes'])) . '</textarea>';
@@ -384,7 +426,7 @@ final class AdminUI
 
         echo '<div class="bkp-card"><h3>Retention</h3>';
         echo '<p class="bkp-desc">How many backups are kept. Older ones are deleted after each <strong>successful</strong> backup, so the newest always stays. 0 = keep all. Uploaded backups are never deleted automatically.</p>';
-        foreach (['keep_db' => 'Database backups (manual + schedule)', 'keep_files' => 'Files backups (manual + schedule)', 'keep_prerestore' => '"Before restore" backups (per type)'] as $k => $label) {
+        foreach (['keep_db' => 'Database backups (manual + schedule)', 'keep_files' => 'Files backups (manual + schedule; a full backup with its increments counts as one)', 'keep_prerestore' => '"Before restore" backups (per type)'] as $k => $label) {
             echo '<label class="bkp-label">' . esc_html($label) . '</label><input type="number" min="0" max="999" name="bkp[' . esc_attr($k) . ']" value="' . (int) $s[$k] . '" class="bkp-input">';
         }
         echo '</div>';
@@ -682,6 +724,7 @@ return [
         $in = isset($_POST['bkp']) && is_array($_POST['bkp']) ? wp_unslash($_POST['bkp']) : []; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- Settings::sanitize(); nonce verified in self::check()
         Settings::save($in);
         Scheduler::reschedule();
+        Scheduler::rescheduleIncremental();
         wp_safe_redirect(self::url('settings', ['bkp_msg' => 'saved']));
         exit;
     }

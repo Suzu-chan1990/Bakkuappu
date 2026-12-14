@@ -12,3 +12,4 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 
 delete_option('bakkuappu_settings');
 wp_clear_scheduled_hook('bakkuappu_scheduled_backup');
+wp_clear_scheduled_hook('bakkuappu_scheduled_incremental');

@@ -9,7 +9,8 @@ namespace Bakkuappu\Support;
  */
 final class BackupTypes
 {
-    public const array ALL = ['full', 'db', 'files'];
+    /** incremental = files backup that only holds what changed since the previous one */
+    public const array ALL = ['full', 'db', 'files', 'incremental'];
 
     public static function isValid(string $type): bool
     {
