@@ -93,6 +93,7 @@ Yes: `wp bakkuappu restore --file=<file>`. A backup can also be decrypted to a p
 = 2.0.6 =
 * Incremental files backups: `wp bakkuappu run --type=incremental` (or "Files: changes only" in the admin) backs up only files that are new or changed since the previous files backup. A full files backup starts a chain; a restore applies the full backup and every increment up to the chosen one.
 * Own daily schedule for incremental backups, and a new full files backup after a set number of days.
+* The disk space check knows whether an incremental run becomes a full files backup. If the chain state cannot be saved, the chain is reset and the next files backup is a full one.
 * Retention counts a full backup with its increments as one; the current chain is never deleted. A chain with a missing backup is refused for restore, and the next incremental backup starts a new chain.
 
 = 2.0.5 =

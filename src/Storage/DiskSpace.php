@@ -42,7 +42,8 @@ final class DiskSpace
             if ($b['kind'] === $kind && $seq === 0) return (int) ($b['size'] * 1.2);
         }
         if ($kind === 'files-inc') {
-            // Twice the largest of the last increments; unknown before the first increment
+            // Only used when the chain really continues (see BackupService): twice the largest
+            // of the last increments; unknown before the first increment of the vault
             return $increments !== [] ? (int) (max(array_slice($increments, 0, 5)) * 2) : null;
         }
         if ($kind === 'db') {

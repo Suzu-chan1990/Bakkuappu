@@ -8,7 +8,8 @@
 - **Restore:** Restoring an increment verifies and extracts the full backup and every increment up to it, in order. Files deleted on the site are not removed by a restore (excluded folders such as cache or a vault in uploads stay untouched). An incomplete chain is refused.
 - **Schedule:** Second, daily schedule for incremental backups with its own time; the Overview shows the next run and the current chain.
 - **Retention:** A full backup with its increments counts as one files backup; chains are only deleted as a whole, the current chain never.
-- **Disk space check:** Full files backups are estimated from the last full one (not from an increment), increments from the last increments.
+- **Disk space check:** The chain is planned before the check, so an incremental run that turns into a full files backup (no chain, chain too old or incomplete) is checked against the size of a full backup. Increments are estimated from the last increments.
+- **Strict chain update:** The chain state is written atomically and every step is checked. If the snapshot or the state cannot be saved, the chain is reset and the job reports an error (the new backup itself is complete); the next files backup is a full one.
 
 ## 2.0.5 – Post-Quantum Keys and Recovery Shares
 

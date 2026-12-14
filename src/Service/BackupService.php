@@ -36,51 +36,55 @@ final class BackupService
     public function backup(string $type, string $label = ''): array
     {
         $created = [];
-        $kinds = match ($type) {
-            'full' => ['db', 'files'],
-            'incremental' => ['files-inc'],
-            default => [$type],
-        };
-        $this->checkSpace($kinds);
+        $withFiles = in_array($type, ['files', 'full', 'incremental'], true);
 
-        if ($type === 'db' || $type === 'full') {
-            $this->job->log('Creating the database dump and encrypting it directly ...');
-            $name = BackupFile::name('db', $label);
-            $start = microtime(true);
-            $streamKey = (new DbDumper())->dumpEncrypted($this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, $this->vaultPath);
-            $this->job->addFile($name);
-            $created[] = $name;
-            $this->job->log(sprintf('Database backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
-            $this->verifyCreated($name, $streamKey);
-        }
-        if ($type === 'files' || $type === 'full' || $type === 'incremental') {
-            $layout = FileLayout::current();
-            // Every regular files backup belongs to a chain: a full one starts a new chain,
-            // an incremental one continues it. Safety backups before a restore stay outside.
-            $chainStore = new Chain($this->vaultPath);
-            $plan = null;
-            if ($label !== 'prerestore') {
-                $plan = $chainStore->begin($type === 'incremental', $layout, Settings::get()['inc_full_days']);
-                if ($type === 'incremental' && $plan['seq'] === 0) {
-                    $this->job->log('Incremental backup not possible (' . $plan['reason'] . '): a full files backup starts a new chain.');
-                }
+        // Plan the files chain first: whether an incremental run can really continue the
+        // chain decides how much space is needed (it may turn into a full files backup).
+        // Safety backups before a restore stay outside every chain.
+        $chainStore = new Chain($this->vaultPath);
+        $layout = $withFiles ? FileLayout::current() : null;
+        $plan = null;
+        if ($withFiles && $label !== 'prerestore') {
+            $plan = $chainStore->begin($type === 'incremental', $layout, Settings::get()['inc_full_days']);
+            if ($type === 'incremental' && $plan['seq'] === 0) {
+                $this->job->log('Incremental backup not possible (' . $plan['reason'] . '): a full files backup starts a new chain.');
             }
-            $what = $plan !== null && $plan['seq'] > 0 ? 'changes since the last files backup (chain ' . $plan['id'] . ', #' . $plan['seq'] . ')' : implode(', ', FileLayout::paths($layout));
-            $this->job->log('Packing ' . $what . ' and encrypting it directly ...');
-            $name = BackupFile::name('files', $label);
-            $start = microtime(true);
-            try {
+        }
+
+        try {
+            $kinds = [];
+            if ($type === 'db' || $type === 'full') $kinds[] = 'db';
+            if ($withFiles) $kinds[] = $plan !== null && $plan['seq'] > 0 ? 'files-inc' : 'files';
+            $this->checkSpace($kinds);
+
+            if ($type === 'db' || $type === 'full') {
+                $this->job->log('Creating the database dump and encrypting it directly ...');
+                $name = BackupFile::name('db', $label);
+                $start = microtime(true);
+                $streamKey = (new DbDumper())->dumpEncrypted($this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, $this->vaultPath);
+                $this->job->addFile($name);
+                $created[] = $name;
+                $this->job->log(sprintf('Database backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
+                $this->verifyCreated($name, $streamKey);
+            }
+            if ($withFiles) {
+                $what = $plan !== null && $plan['seq'] > 0 ? 'changes since the last files backup (chain ' . $plan['id'] . ', #' . $plan['seq'] . ')' : implode(', ', FileLayout::paths($layout));
+                $this->job->log('Packing ' . $what . ' and encrypting it directly ...');
+                $name = BackupFile::name('files', $label);
+                $start = microtime(true);
                 $streamKey = (new FilePacker())->packAndEncrypt($layout, $this->vaultPath . DIRECTORY_SEPARATOR . $name, $this->crypto, Settings::get()['excludes'], $this->vaultPath, $plan);
                 $this->job->addFile($name);
                 $created[] = $name;
                 $this->job->log(sprintf('Files backed up: %s (%s, %.1f s)', $name, size_format((int) filesize($this->vaultPath . DIRECTORY_SEPARATOR . $name)), microtime(true) - $start));
                 $this->verifyCreated($name, $streamKey);
-            } catch (\Throwable $e) {
-                if ($plan !== null) $chainStore->abort($plan);
-                throw $e;
             }
-            if ($plan !== null) $chainStore->commit($plan, $name, $layout);
+        } catch (\Throwable $e) {
+            // The chain snapshot stays as it was: a failed run never changes the chain
+            if ($plan !== null) $chainStore->abort($plan);
+            throw $e;
         }
+        // Throws (and resets the chain) if the snapshot or the state cannot be saved
+        if ($plan !== null) $chainStore->commit($plan, $name, $layout);
 
         // Only after everything succeeded: old backups are never deleted for a failed one
         foreach (Retention::apply($this->vaultPath, $created) as $old) {

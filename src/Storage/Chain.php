@@ -70,7 +70,7 @@ final class Chain
         $s = $this->state();
         if ($incremental) {
             $reason = match (true) {
-                $s === null => 'no previous files backup in this vault',
+                $s === null => 'no current chain (first incremental run, or the chain was reset)',
                 !is_file($this->snarPath($s['id'])) => 'the snapshot of the current chain is missing',
                 $s['last'] === '' || !is_file($this->vaultPath . DIRECTORY_SEPARATOR . $s['last']) => 'the last backup of the chain was deleted',
                 !$this->complete($s['last']) => 'a backup of the current chain was deleted',
@@ -94,8 +94,12 @@ final class Chain
     }
 
     /**
-     * After a verified backup: the working snapshot becomes the chain snapshot. Snapshots of
-     * older chains are no longer needed (only the current chain continues).
+     * After a verified backup: the working snapshot becomes the chain snapshot and the state
+     * file is replaced atomically. Snapshots of older chains are no longer needed.
+     *
+     * If any step fails, the chain is invalidated (state and snapshots removed) and an
+     * exception is thrown: continuing with a snapshot that does not match the stored state
+     * could produce increments that miss files. The next files backup then starts a new chain.
      *
      * @param array{id:string,seq:int,snar:string} $plan
      * @param array{members:list<string>} $layout
@@ -103,23 +107,43 @@ final class Chain
     public function commit(array $plan, string $backupName, array $layout): void
     {
         $target = $this->snarPath($plan['id']);
-        if (!@rename($plan['snar'], $target)) {
-            @unlink($plan['snar']);
-            return;
-        }
-        @chmod($target, 0600);
         $old = $this->state();
-        $state = [
+        $state = (string) wp_json_encode([
             'id'      => $plan['id'],
             'seq'     => $plan['seq'],
             'last'    => $backupName,
             'started' => $plan['seq'] === 0 ? time() : (int) ($old['started'] ?? time()),
             'members' => $layout['members'],
-        ];
-        @file_put_contents($this->statePath(), (string) wp_json_encode($state), LOCK_EX);
-        @chmod($this->statePath(), 0600);
+        ]);
+        $tmpState = $this->statePath() . '.part';
+
+        $ok = is_file($plan['snar']) && @rename($plan['snar'], $target);
+        if ($ok) {
+            @chmod($target, 0600);
+            // Atomic state update: write a temporary file completely, then rename it
+            $written = @file_put_contents($tmpState, $state, LOCK_EX);
+            $ok = $written === strlen($state) && @chmod($tmpState, 0600) && @rename($tmpState, $this->statePath());
+        }
+        if (!$ok) {
+            @unlink($tmpState);
+            $this->invalidate();
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
+            throw new \RuntimeException('The chain state could not be saved in the vault (' . $backupName . ' itself is complete and verified). The chain was reset: the next files backup will be a full backup. Check free space and permissions of the vault.');
+        }
         foreach (glob($this->vaultPath . DIRECTORY_SEPARATOR . 'chain-*.snar') ?: [] as $snar) {
             if ($snar !== $target) @unlink($snar);
+        }
+    }
+
+    /**
+     * Forgets the current chain: removes the state file and all snapshots. Existing backups
+     * stay in the vault and can still be restored; the next files backup starts a new chain.
+     */
+    public function invalidate(): void
+    {
+        @unlink($this->statePath());
+        foreach (glob($this->vaultPath . DIRECTORY_SEPARATOR . 'chain-*.snar*') ?: [] as $snar) {
+            @unlink($snar);
         }
     }
 
