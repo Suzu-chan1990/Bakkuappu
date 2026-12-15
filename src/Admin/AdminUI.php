@@ -7,6 +7,8 @@ use Bakkuappu\Cron\Scheduler;
 use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Crypt\KeyRing;
 use Bakkuappu\Crypt\PQ;
+use Bakkuappu\Remote\RemoteConfig;
+use Bakkuappu\Remote\RemoteSync;
 use Bakkuappu\Service\BackupService;
 use Bakkuappu\Storage\BackupFile;
 use Bakkuappu\Storage\DiskSpace;
@@ -276,6 +278,20 @@ final class AdminUI
         } else {
             self::kv('Files backup covers', '<code>' . esc_html(basename($layout['root'])) . '</code><br><span class="bkp-sub">' . esc_html($layout['root']) . '</span>');
         }
+        // Offsite copies
+        $targets = RemoteConfig::targets();
+        if ($targets !== [] || RemoteConfig::problems() !== []) {
+            $remoteState = (new RemoteSync($vault))->state();
+            $lines = [];
+            foreach ($targets as $t) {
+                $done = count(array_intersect_key($remoteState[$t->id()] ?? [], array_flip(array_column(array_filter($backups, static fn ($b) => !in_array($b['label'], ['prerestore', 'upload'], true)), 'name'))));
+                $total = count(array_filter($backups, static fn ($b) => !in_array($b['label'], ['prerestore', 'upload'], true)));
+                $lines[] = '<code>' . esc_html($t->label()) . '</code> ' . ($done === $total ? '<span class="bkp-ok">' . (int) $done . ' / ' . (int) $total . '</span>' : '<span class="bkp-bad">' . (int) $done . ' / ' . (int) $total . '</span>');
+            }
+            foreach (RemoteConfig::problems() as $p) $lines[] = '<span class="bkp-bad">' . esc_html($p) . '</span>';
+            if ($settings['remote_upload'] !== 'on') $lines[] = '<span class="bkp-sub">automatic upload is off (Settings)</span>';
+            self::kv('Offsite copies', implode('<br>', $lines));
+        }
         echo '</div></div>';
         echo '</div>';
 
@@ -294,6 +310,7 @@ final class AdminUI
         $labels = ['' => 'Manual', 'schedule' => 'Schedule', 'prerestore' => 'Before restore', 'upload' => 'Upload'];
         $ring = KeyRing::get();
         $site = BackupCrypto::siteId();
+        $remoteState = (new RemoteSync($vault))->state();
 
         echo '<div class="bkp-grid">';
         echo '<div class="bkp-card bkp-span"><h3>Backups in the vault</h3>';
@@ -313,7 +330,11 @@ final class AdminUI
                     echo ' <span class="bkp-tag" title="' . esc_attr($chainTitle) . '">' . esc_html($seq === 0 ? 'Full' : 'Changes #' . $seq) . '</span>';
                 }
                 echo '</td>';
-                echo '<td>' . esc_html($labels[$b['label']] ?? $b['label']) . '</td>';
+                echo '<td>' . esc_html($labels[$b['label']] ?? $b['label']);
+                foreach ($remoteState as $tid => $names) {
+                    if (isset($names[$b['name']])) echo ' <span class="bkp-tag bkp-tag-sealed" title="' . esc_attr('Offsite copy since ' . wp_date('Y-m-d H:i', (int) $names[$b['name']])) . '">☁ ' . esc_html(strtoupper((string) $tid)) . '</span>';
+                }
+                echo '</td>';
                 echo '<td>' . esc_html(size_format($b['size'])) . '</td>';
                 $h = $b['header'] ?? [];
                 $v2 = ($h['format'] ?? 0) === 2;
@@ -337,7 +358,7 @@ final class AdminUI
                 // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
                 echo '<button type="button" class="button button-secondary bkp-verify"' . $attrs . ($readable ? '' : ' disabled') . '>Verify</button>';
                 // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $attrs is built from esc_attr() values above
-                echo '<button type="button" class="button button-secondary bkp-restore"' . $attrs . ' data-label="' . esc_attr(($b['kind'] === 'db' ? 'Database' : ($seq ? 'Files (full backup + ' . $seq . ' increments)' : 'Files')) . ' from ' . wp_date('Y-m-d H:i', $b['time'])) . '"' . ($readable ? '' : ' disabled') . '>Restore</button>';
+                echo '<button type="button" class="button button-secondary bkp-restore"' . $attrs . ' data-label="' . esc_attr(($b['kind'] === 'db' ? 'Database' : ($seq ? 'Files (full backup + ' . $seq . ' ' . ($seq === 1 ? 'increment' : 'increments') . ')' : 'Files')) . ' from ' . wp_date('Y-m-d H:i', $b['time'])) . '"' . ($readable ? '' : ' disabled') . '>Restore</button>';
                 echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" class="bkp-inline" onsubmit="return confirm(\'' . esc_js($seq !== null ? 'Really delete this backup? Later increments of the same chain can no longer be restored without it.' : 'Really delete this backup?') . '\');">';
                 wp_nonce_field('bakkuappu_admin');
                 echo '<input type="hidden" name="action" value="bakkuappu_delete"><input type="hidden" name="file" value="' . esc_attr($b['name']) . '">';
@@ -429,6 +450,22 @@ final class AdminUI
         foreach (['keep_db' => 'Database backups (manual + schedule)', 'keep_files' => 'Files backups (manual + schedule; a full backup with its increments counts as one)', 'keep_prerestore' => '"Before restore" backups (per type)'] as $k => $label) {
             echo '<label class="bkp-label">' . esc_html($label) . '</label><input type="number" min="0" max="999" name="bkp[' . esc_attr($k) . ']" value="' . (int) $s[$k] . '" class="bkp-input">';
         }
+        echo '</div>';
+
+        echo '<div class="bkp-card"><h3>Offsite copy</h3>';
+        echo '<p class="bkp-desc">Copies every backup to an S3-compatible storage and/or an SSH server (rsync or sftp) after it was verified. Backups that could not be copied are caught up by the next job. Bakkuappu never deletes anything there: use credentials without delete permission and set up retention on the target (e.g. lifecycle rules, Object Lock). The targets are configured in the secrets file (<code>BAKKUAPPU_S3</code>, <code>BAKKUAPPU_SFTP</code>), never in the database.</p>';
+        echo '<label class="bkp-label">Upload automatically after each backup</label><select name="bkp[remote_upload]" class="bkp-input">';
+        foreach (['off' => 'Off', 'on' => 'On'] as $v => $l) {
+            echo '<option value="' . esc_attr($v) . '"' . selected($s['remote_upload'], $v, false) . '>' . esc_html($l) . '</option>';
+        }
+        echo '</select>';
+        $targets = RemoteConfig::targets();
+        echo '<ul class="bkp-checklist">';
+        foreach ($targets as $t) echo '<li class="bkp-ok">✓ <span>' . esc_html($t->label()) . '</span></li>';
+        foreach (RemoteConfig::problems() as $p) echo '<li class="bkp-bad">✗ <span>' . esc_html($p) . '</span></li>';
+        if ($targets === [] && RemoteConfig::problems() === []) echo '<li class="bkp-bad">✗ <span>No target configured.</span></li>';
+        echo '</ul>';
+        echo '<p class="bkp-desc">Check: <code>wp bakkuappu remote_test</code>. Restore from a target: <code>wp bakkuappu remote_list</code>, <code>wp bakkuappu remote_fetch --file=&lt;file&gt;</code>, then restore as usual.</p>';
         echo '</div>';
 
         echo '<div class="bkp-card"><h3>E-mail notification</h3>';
@@ -534,6 +571,21 @@ return [
     // 'BAKKUAPPU_OLD_KEYS'  => ['...old key...'],
     // 'BAKKUAPPU_PQ_PUBLIC_KEY' => '...base64...',
     // 'BAKKUAPPU_PUBLIC_KEY' => '...64 hex characters...',
+
+    // Optional offsite targets:
+    // 'BAKKUAPPU_S3' => [
+    //     'endpoint' => 'https://s3.eu-central-003.backblazeb2.com',
+    //     'region'   => 'eu-central-003',
+    //     'bucket'   => 'my-backups',
+    //     'prefix'   => 'example.com/',
+    //     'key'      => '...', 'secret' => '...',
+    // ],
+    // 'BAKKUAPPU_SFTP' => [
+    //     'host' => 'backup.example.com', 'port' => 22, 'user' => 'backup',
+    //     'path' => 'backups/example.com',
+    //     'key_file'    => '/path/outside/webroot/id_ed25519',
+    //     'known_hosts' => '/path/outside/webroot/known_hosts',
+    // ],
 ];") . '</pre>';
         echo '<p class="bkp-desc">Permissions: <code>chmod 600</code>, owned by the PHP user of the site. The private key does <strong>not</strong> belong in this file.</p></div>';
         echo '</div></details>';

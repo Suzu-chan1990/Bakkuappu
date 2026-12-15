@@ -147,7 +147,7 @@ final class KeyRing
             return $out;
         }
         $known = array_values(array_intersect(array_keys($data), self::NAMES));
-        $unknown = array_values(array_diff(array_keys($data), self::NAMES, ['BAKKUAPPU_PRIVATE_KEY', 'BAKKUAPPU_PQ_PRIVATE_KEY']));
+        $unknown = array_values(array_diff(array_keys($data), self::NAMES, ['BAKKUAPPU_PRIVATE_KEY', 'BAKKUAPPU_PQ_PRIVATE_KEY', 'BAKKUAPPU_S3', 'BAKKUAPPU_SFTP']));
         $add($known !== [], 'Secrets file read: ' . $file . ($known !== [] ? ' - keys: ' . implode(', ', $known) : ' - it contains none of the Bakkuappu key names.'));
         if ($unknown !== []) {
             $add(false, 'Unknown names in the secrets file (typo?): ' . implode(', ', array_map('strval', $unknown)));

@@ -113,6 +113,10 @@ The server can create, verify and restore backups on its own.
 ```bash
 wp bakkuappu generate_keypair --pq --shares
 wp bakkuappu pq_selftest
+wp bakkuappu remote_test
+wp bakkuappu remote_list [--target=s3|sftp]
+wp bakkuappu remote_upload
+wp bakkuappu remote_fetch --file=<file> [--target=s3|sftp]
 ```
 
 * The **public key** goes into the secrets file as `BAKKUAPPU_PQ_PUBLIC_KEY`.
@@ -275,6 +279,56 @@ wp bakkuappu run --type=incremental   # only new and changed files since the pre
 * **Restore:** choose any backup of a chain; Bakkuappu verifies and extracts the full backup and every increment up to it. Files deleted on the site after the full backup are not removed by a restore.
 * **Retention:** a full backup with its increments counts as one files backup. Chains are deleted only as a whole, the current chain never. Do not delete single backups of a chain by hand: later increments need every backup before them.
 * GNU tar keeps a snapshot of the backed-up files in the vault (`chain-<id>.snar`): file names, sizes and times, no contents. It is not encrypted, because the server needs it for the next run also in public key mode.
+
+---
+
+# ☁️ Offsite Copies (S3 and SFTP)
+
+Every backup can be copied to S3-compatible storage and/or an SSH server - built in, no other plugin needed. The files are already encrypted, so the target only stores opaque data.
+
+Configure the targets in the secrets file (never in the database):
+
+```php
+'BAKKUAPPU_S3' => [
+    'endpoint'   => 'https://s3.eu-central-003.backblazeb2.com',
+    'region'     => 'eu-central-003',
+    'bucket'     => 'my-backups',
+    'prefix'     => 'example.com/',     // optional
+    'key'        => 'access key id',
+    'secret'     => 'secret access key',
+    'path_style' => false,              // true for MinIO and similar
+],
+'BAKKUAPPU_SFTP' => [
+    'host'        => 'u123456.your-storagebox.de',
+    'port'        => 23,
+    'user'        => 'u123456',
+    'path'        => 'backups/example.com',   // must exist
+    'key_file'    => '/path/outside/webroot/id_ed25519',
+    'known_hosts' => '/path/outside/webroot/known_hosts',
+    'method'      => 'rsync',                 // or 'sftp'
+],
+```
+
+Then switch on **Settings → Offsite copy** and check the connection:
+
+```bash
+ssh-keyscan -p 23 u123456.your-storagebox.de >> /path/outside/webroot/known_hosts   # SFTP, once
+wp bakkuappu remote_test
+```
+
+* **When:** after every verified backup, before the local retention. If an upload fails, the job reports an error, no local backup is deleted in that run, and the next job catches up.
+* **S3:** 64 MB parts with checksums, resumes after an interruption, size check afterwards.
+* **SSH:** rsync (resumable, checksum after transfer) or sftp; key login only, strict host key check.
+* **Append-only:** Bakkuappu never deletes anything on a target. Use credentials without delete permission and set up retention on the target (S3 lifecycle rules, Object Lock). Then even a hacked server cannot remove the offsite copies.
+* Next to every backup, a small `<name>.json` with its non-secret header data is stored, so chains can be found on the target.
+
+**Restore from a target** (e.g. after losing the server):
+
+```bash
+wp bakkuappu remote_list
+wp bakkuappu remote_fetch --file=<file>    # an increment brings its full backup and earlier increments along
+wp bakkuappu restore --file=<file>
+```
 
 ---
 

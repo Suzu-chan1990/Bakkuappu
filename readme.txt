@@ -4,7 +4,7 @@ Tags: backup, restore, encryption, database, wp-cli
 Requires at least: 7.1
 Tested up to: 7.3
 Requires PHP: 8.4
-Stable tag: 2.0.6
+Stable tag: 2.0.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,6 +24,7 @@ Nothing is ever written to disk unencrypted: the database dump and the file arch
 * **Restore with safety net:** Every backup is fully decrypted and verified before anything is changed. By default, a safety backup of the current state is created first.
 * **Public key mode (optional):** The server can create backups but cannot read them.
 * **Post-quantum keys (recommended):** X-Wing (X25519 + ML-KEM-768) for the public key mode, so backups copied today stay protected against future quantum computers.
+* **Offsite copies:** to S3-compatible storage or an SSH server (rsync/sftp), built in, append-only.
 * **Incremental files backups:** only new and changed files, ideal for large upload folders.
 * **Recovery shares:** Any key can be split into three shares (2 of 3), e.g. for a drawer, a safe and a trusted person.
 * **Key rotation:** Old keys stay usable for reading older backups.
@@ -84,11 +85,24 @@ It uses the bundled library paragonie/pqcrypto_compat (pure PHP, ISC license, no
 
 With two of the three recovery shares, `wp bakkuappu key_restore` gives the key back. Without the key and without two shares, backups made in public key mode cannot be restored – nobody can.
 
+= Where do offsite copies go? =
+
+Only to the targets you configure in the secrets file (`BAKKUAPPU_S3`, `BAKKUAPPU_SFTP`). Without them, Bakkuappu sends nothing anywhere. The backups are encrypted before they leave the server.
+
 = Can I restore without the admin? =
 
 Yes: `wp bakkuappu restore --file=<file>`. A backup can also be decrypted to a plain SQL file or tar archive with `wp bakkuappu decrypt`.
 
 == Changelog ==
+
+= 2.0.7 =
+* Offsite copies: every backup can be copied to S3-compatible storage (AWS S3, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO, ...) and/or an SSH server (rsync or sftp). Built in, no other plugin or SDK needed.
+* S3: multipart uploads with per-part checksums, resume after an interruption, size check after the upload.
+* SSH: rsync (resumable, checksum after transfer) or sftp, key login only, strict host key check.
+* Clearer messages: a wrong private key now shows which key the backup needs and which one was given.
+* Missing uploads are caught up by the next job; backups already on the target are not uploaded again.
+* `wp bakkuappu remote_test`, `remote_list`, `remote_upload`, `remote_fetch` (fetches a whole incremental chain).
+* Bakkuappu never deletes anything on a target.
 
 = 2.0.6 =
 * Incremental files backups: `wp bakkuappu run --type=incremental` (or "Files: changes only" in the admin) backs up only files that are new or changed since the previous files backup. A full files backup starts a chain; a restore applies the full backup and every increment up to the chosen one.
@@ -130,3 +144,12 @@ Existing installations: add `BAKKUAPPU_SECRETS_FILE` (and, to keep the old vault
 == Third-party libraries ==
 
 * paragonie/pqcrypto_compat (`lib/pqcrypto-compat`), ISC license, Paragon Initiative Enterprises – X-Wing / ML-KEM-768.
+
+== External services ==
+
+Bakkuappu connects to external services only when you configure them yourself:
+
+* **S3-compatible object storage** (e.g. Amazon S3, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), configured with `BAKKUAPPU_S3`: the encrypted backup files and a small JSON file per backup (type, time, site address, chain, key ID) are uploaded to the bucket you set, after every backup when "Offsite copy" is switched on, and downloaded when you run `wp bakkuappu remote_fetch`. The terms and privacy policy of the storage provider you choose apply (for Amazon S3: https://aws.amazon.com/service-terms/ and https://aws.amazon.com/privacy/).
+* **Your own SSH server**, configured with `BAKKUAPPU_SFTP`: the same files are transferred with rsync or sftp.
+
+Nothing is sent without such a configuration.

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.7 – Offsite Copies (S3 and SFTP)
+
+- **Built-in offsite targets**, configured in the secrets file (never in the database): `BAKKUAPPU_S3` for S3-compatible storage, `BAKKUAPPU_SFTP` for SSH servers. No other plugin, SDK or PHP extension needed.
+- **S3:** AWS Signature Version 4 (checked against botocore), requests through the WordPress HTTP API, multipart uploads in 64 MB parts with Content-MD5 and signed SHA-256, resume after an interruption (state file next to the backup), object size checked after the upload, virtual-host or path-style addressing.
+- **SSH:** rsync (`--partial`, checksum after transfer) or sftp (`put -a`) through the system tools; key file only (BatchMode), strict host key check against `known_hosts`, clear hints for missing host keys and folders.
+- **Automatic upload** after every verified backup (Settings → Offsite copy), before the local retention: if the upload fails, the job reports an error, no local backup is deleted in that run, and the next job catches up. Backups already on the target (same size) are not uploaded again; safety backups before a restore are not uploaded.
+- **Sidecar per backup** (`<name>.json`: kind, time, site, chain, key ID - no secrets), so a chain can be found on the target without downloading the large files.
+- **WP-CLI:** `remote_test`, `remote_list`, `remote_upload`, `remote_fetch --file=<file>` (downloads an increment together with its full backup and earlier increments).
+- **Admin:** Offsite copy card in Settings, offsite status in the Overview, cloud tag per backup in the list. The key check accepts `BAKKUAPPU_S3` / `BAKKUAPPU_SFTP` in the secrets file.
+- **Clearer key error:** a wrong private key now shows the key ID the backup needs and the ID of the given key (post-quantum or X25519).
+- **Append-only:** Bakkuappu never deletes anything on a target; use credentials without delete permission and set up retention on the target (lifecycle rules, Object Lock).
+
 ## 2.0.6 – Incremental Files Backups
 
 - **Incremental files backups:** New backup type `incremental` (`wp bakkuappu run --type=incremental`, admin button "Files: changes only"). GNU tar (`--listed-incremental`, `--no-check-device`) packs only files that are new or changed since the previous files backup. A full files backup starts a chain (#0), every increment continues it (#1, #2, ...); chain id and position are stored in the authenticated header.

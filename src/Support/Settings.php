@@ -19,7 +19,7 @@ final class Settings
     ];
 
     /**
-     * @return array{schedule:string,schedule_type:string,schedule_day:int,schedule_time:string,excludes:list<string>,email:string,email_to:string,keep_db:int,keep_files:int,keep_prerestore:int,inc_schedule:string,inc_time:string,inc_full_days:int}
+     * @return array{schedule:string,schedule_type:string,schedule_day:int,schedule_time:string,excludes:list<string>,email:string,email_to:string,keep_db:int,keep_files:int,keep_prerestore:int,inc_schedule:string,inc_time:string,inc_full_days:int,remote_upload:string}
      */
     public static function defaults(): array
     {
@@ -39,6 +39,8 @@ final class Settings
             'inc_schedule'  => 'off',     // off | daily
             'inc_time'      => '04:30',   // site time HH:MM
             'inc_full_days' => 30,
+            // Copy every backup to the offsite targets (BAKKUAPPU_S3 / BAKKUAPPU_SFTP)
+            'remote_upload' => 'off',     // off | on
         ];
     }
 
@@ -85,6 +87,7 @@ final class Settings
         $incTime = (string) ($in['inc_time'] ?? '');
         $out['inc_time'] = preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $incTime) ? $incTime : $d['inc_time'];
         $out['inc_full_days'] = max(0, min(365, (int) ($in['inc_full_days'] ?? $d['inc_full_days'])));
+        $out['remote_upload'] = ($in['remote_upload'] ?? '') === 'on' ? 'on' : 'off';
         return $out;
     }
 

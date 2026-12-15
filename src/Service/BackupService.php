@@ -6,6 +6,8 @@ namespace Bakkuappu\Service;
 use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Database\DbDumper;
 use Bakkuappu\Database\DbRestorer;
+use Bakkuappu\Remote\RemoteConfig;
+use Bakkuappu\Remote\RemoteSync;
 use Bakkuappu\Storage\BackupFile;
 use Bakkuappu\Storage\Chain;
 use Bakkuappu\Storage\DiskSpace;
@@ -86,11 +88,40 @@ final class BackupService
         // Throws (and resets the chain) if the snapshot or the state cannot be saved
         if ($plan !== null) $chainStore->commit($plan, $name, $layout);
 
+        // Offsite copies (new backup and anything still missing) before the local retention:
+        // if the upload fails, no local backup is deleted in this run
+        if ($label !== 'prerestore') {
+            $this->uploadOffsite();
+        }
+
         // Only after everything succeeded: old backups are never deleted for a failed one
         foreach (Retention::apply($this->vaultPath, $created) as $old) {
             $this->job->log('Retention: old backup deleted: ' . $old);
         }
         return $created;
+    }
+
+    /**
+     * Uploads all backups that are not on the configured targets yet (when enabled in the
+     * settings). Throws when an upload failed; the backups in the vault are complete.
+     */
+    public function uploadOffsite(bool $force = false): void
+    {
+        if (!$force && Settings::get()['remote_upload'] !== 'on') return;
+        $targets = RemoteConfig::targets();
+        foreach (RemoteConfig::problems() as $problem) {
+            $this->job->log('Offsite target not usable: ' . $problem);
+        }
+        if ($targets === []) {
+            if ($force || RemoteConfig::problems() !== []) throw new RuntimeException('No usable offsite target is configured (BAKKUAPPU_S3 or BAKKUAPPU_SFTP in the secrets file).');
+            return;
+        }
+        $errors = (new RemoteSync($this->vaultPath))->uploadPending($targets, fn (string $l) => $this->job->log($l));
+        if ($errors !== []) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
+            throw new RuntimeException('The backup in the vault is complete, but the offsite copy failed (the next job tries again): ' . implode(' | ', $errors));
+        }
+        $this->job->log('Offsite copies are up to date (' . implode(', ', array_map(static fn ($t) => $t->label(), $targets)) . ').');
     }
 
     /**
@@ -179,7 +210,7 @@ final class BackupService
         // Incremental files backups need their whole chain: full backup + every increment
         $parts = $info['kind'] === 'files' ? Chain::restoreList($this->vaultPath, basename($path)) : [['name' => basename($path), 'path' => $path, 'seq' => 0]];
         if (count($parts) > 1) {
-            $this->job->log('Incremental backup: restoring the chain of ' . count($parts) . ' backups (full backup + ' . (count($parts) - 1) . ' increments).');
+            $this->job->log('Incremental backup: restoring the chain of ' . count($parts) . ' backups (full backup + ' . (count($parts) - 1) . ' ' . (count($parts) - 1 === 1 ? 'increment' : 'increments') . ').');
         }
         foreach ($parts as $part) {
             $this->verify($part['path']);

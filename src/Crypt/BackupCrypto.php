@@ -219,9 +219,10 @@ final class BackupCrypto
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
                 throw new RuntimeException('This backup is encrypted with the post-quantum public key (key ID ' . ($header['key_id'] ?? '?') . '). The post-quantum private key is required to verify or restore it.');
             }
-            if (!hash_equals((string) ($header['key_id'] ?? ''), KeyRing::pqId(PQ::publicKey($seed)))) {
+            $given = KeyRing::pqId(PQ::publicKey($seed));
+            if (!hash_equals((string) ($header['key_id'] ?? ''), $given)) {
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
-                throw new RuntimeException('The given private key does not match this backup (key ID ' . ($header['key_id'] ?? '?') . ').');
+                throw new RuntimeException('The given private key does not match this backup: the backup needs the post-quantum key ' . ($header['key_id'] ?? '?') . ', the given key is ' . $given . '. Check that it is the private key of this site and from the time of the backup ("wp bakkuappu keys" shows the current public keys).');
             }
             $ct = sodium_base642bin((string) ($header['kem_ct'] ?? ''), SODIUM_BASE64_VARIANT_ORIGINAL);
             return PQ::streamKey(PQ::decaps($seed, $ct), $ct);
@@ -232,9 +233,10 @@ final class BackupCrypto
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
                 throw new RuntimeException('This backup is encrypted with the public key (key ID ' . ($header['key_id'] ?? '?') . '). The private key is required to verify or restore it.');
             }
-            if (!hash_equals((string) ($header['key_id'] ?? ''), KeyRing::id(sodium_crypto_box_publickey($kp), true))) {
+            $given = KeyRing::id(sodium_crypto_box_publickey($kp), true);
+            if (!hash_equals((string) ($header['key_id'] ?? ''), $given)) {
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- exception text, escaped where it is shown (esc_html in the admin, plain text in WP-CLI)
-                throw new RuntimeException('The given private key does not match this backup (key ID ' . ($header['key_id'] ?? '?') . ').');
+                throw new RuntimeException('The given private key does not match this backup: the backup needs the X25519 key ' . ($header['key_id'] ?? '?') . ', the given key is ' . $given . '. Check that it is the private key of this site and from the time of the backup ("wp bakkuappu keys" shows the current public keys).');
             }
             $wrapped = sodium_base642bin((string) ($header['wrapped_key'] ?? ''), SODIUM_BASE64_VARIANT_ORIGINAL);
             $key = sodium_crypto_box_seal_open($wrapped, $kp);

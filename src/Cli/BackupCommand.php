@@ -9,6 +9,8 @@ use Bakkuappu\Crypt\BackupCrypto;
 use Bakkuappu\Crypt\KeyRing;
 use Bakkuappu\Crypt\PQ;
 use Bakkuappu\Crypt\Shares;
+use Bakkuappu\Remote\RemoteConfig;
+use Bakkuappu\Remote\RemoteSync;
 use Bakkuappu\Crypt\StreamCipher;
 use Bakkuappu\Service\BackupService;
 use Bakkuappu\Storage\BackupFile;
@@ -511,5 +513,112 @@ class BackupCommand extends WP_CLI_Command
         WP_CLI::log('Post-quantum: ' . (PQ::available() ? 'available' : 'not available - ' . PQ::reason()));
         $secrets = KeyRing::secretsFile();
         WP_CLI::log('Secrets file: ' . ($secrets === '' ? 'not set (BAKKUAPPU_SECRETS_FILE in wp-config.php)' : $secrets . (is_file($secrets) ? ' (found)' : ' (not found)')));
+    }
+
+    /**
+     * Checks the offsite targets (BAKKUAPPU_S3 / BAKKUAPPU_SFTP): configuration, login,
+     * listing and writing a small test file.
+     */
+    public function remote_test(): void
+    {
+        foreach (RemoteConfig::problems() as $problem) {
+            WP_CLI::warning($problem);
+        }
+        $targets = RemoteConfig::targets();
+        if ($targets === []) WP_CLI::error('No usable offsite target is configured (BAKKUAPPU_S3 or BAKKUAPPU_SFTP in the secrets file).');
+        $fail = 0;
+        foreach ($targets as $t) {
+            try {
+                $count = count($t->listFiles());
+                $t->putText('bakkuappu-connection-test.json', (string) wp_json_encode(['site' => home_url('/'), 'time' => time()]));
+                WP_CLI::log('[OK]   ' . $t->label() . ' - listing and writing work (' . $count . ' files there).');
+            } catch (Throwable $e) {
+                $fail++;
+                WP_CLI::log('[FAIL] ' . $t->label() . ' - ' . $e->getMessage());
+            }
+        }
+        if ($fail) WP_CLI::error($fail . ' target(s) not working.');
+        WP_CLI::success('Offsite targets work. Bakkuappu never deletes anything there: set up retention on the target itself (e.g. lifecycle rules).');
+    }
+
+    /**
+     * Lists the backups on an offsite target.
+     *
+     * ## OPTIONS
+     *
+     * [--target=<target>]
+     * : s3 or sftp (default: the first configured target).
+     *
+     * [--format=<format>]
+     * : table, csv, json, yaml
+     * ---
+     * default: table
+     * ---
+     */
+    public function remote_list(array $args, array $assoc_args): void
+    {
+        $t = $this->target($assoc_args);
+        $rows = [];
+        foreach (RemoteSync::remoteBackups($t) as $b) {
+            $m = $b['meta'];
+            $c = $m['chain'] ?? null;
+            $rows[] = [
+                'name'  => $b['name'],
+                'type'  => (string) ($m['kind'] ?? (str_starts_with($b['name'], 'db_') ? 'db' : 'files')),
+                'date'  => isset($m['created']) ? wp_date('Y-m-d H:i:s', (int) $m['created']) : '',
+                'size'  => size_format($b['size']),
+                'chain' => is_array($c) ? $c['id'] . ' ' . ((int) $c['seq'] === 0 ? 'full' : '#' . (int) $c['seq']) : '',
+                'site'  => (string) ($m['site'] ?? ''),
+                'local' => is_file($this->vault() . DIRECTORY_SEPARATOR . $b['name']) ? 'yes' : '',
+            ];
+        }
+        \WP_CLI\Utils\format_items($assoc_args['format'] ?? 'table', $rows, ['name', 'type', 'date', 'size', 'chain', 'site', 'local']);
+    }
+
+    /**
+     * Uploads every backup that is not on the offsite targets yet (also when the automatic
+     * upload is switched off in the settings).
+     */
+    public function remote_upload(array $args, array $assoc_args): void
+    {
+        $this->job('backup', 'offsite upload', $assoc_args, function (BackupService $s) {
+            $s->uploadOffsite(true);
+            return 'Offsite copies are up to date.';
+        });
+    }
+
+    /**
+     * Downloads a backup from an offsite target into the vault - for an increment the whole
+     * chain up to it. Then restore it with "wp bakkuappu restore --file=<file>".
+     *
+     * ## OPTIONS
+     *
+     * --file=<file>
+     * : Name from "wp bakkuappu remote_list".
+     *
+     * [--target=<target>]
+     * : s3 or sftp (default: the first configured target).
+     */
+    public function remote_fetch(array $args, array $assoc_args): void
+    {
+        $t = $this->target($assoc_args);
+        $name = basename((string) ($assoc_args['file'] ?? ''));
+        $this->job('backup', 'offsite download ' . $name, $assoc_args, function (BackupService $s, string $vault) use ($t, $name) {
+            $got = (new RemoteSync($vault))->fetch($t, $name, fn (string $l) => WP_CLI::log($l));
+            return 'In the vault: ' . implode(', ', $got) . '. Restore with: wp bakkuappu restore --file=' . $name;
+        });
+    }
+
+    private function target(array $assoc): \Bakkuappu\Remote\Target
+    {
+        foreach (RemoteConfig::problems() as $problem) {
+            WP_CLI::warning($problem);
+        }
+        $want = (string) ($assoc['target'] ?? '');
+        $targets = RemoteConfig::targets();
+        foreach ($targets as $t) {
+            if ($want === '' || $t->id() === $want) return $t;
+        }
+        WP_CLI::error($want === '' ? 'No usable offsite target is configured.' : 'Target "' . $want . '" is not configured.');
     }
 }
