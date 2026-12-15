@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace Bakkuappu\Cli;
 
+use Bakkuappu\Integration\Api;
 use WP_CLI;
 use WP_CLI_Command;
 use Bakkuappu\Crypt\BackupCrypto;
@@ -99,22 +100,27 @@ class BackupCommand extends WP_CLI_Command
     {
         $vault = $this->vault();
         $ring = $ring ?? $this->ring();
-        $trigger = in_array($assoc['trigger'] ?? '', ['admin', 'schedule'], true) ? $assoc['trigger'] : 'cli';
+        $trigger = in_array($assoc['trigger'] ?? '', ['admin', 'schedule', 'integration'], true) ? $assoc['trigger'] : 'cli';
 
         $log = new JobLog($vault, fn(string $line) => WP_CLI::log($line));
         if (!$log->start($kind, $detail, $trigger)) {
             WP_CLI::error('A Bakkuappu job is already running. Please wait until it has finished.');
         }
+        // Reason given by the plugin that requested the job (see Integration\Api)
+        $reason = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) ($assoc['reason'] ?? '')));
+        if ($reason !== '') $log->log('Requested by ' . substr($reason, 0, 200));
         try {
             $service = new BackupService($vault, new BackupCrypto($ring), $log);
             $summary = (string) $work($service, $vault);
             $job = $log->finish(true, $summary);
             Notifier::jobFinished($job);
+            Api::jobFinished($job);
             WP_CLI::success($summary);
         } catch (Throwable $e) {
             $log->log('ERROR: ' . $e->getMessage());
             $job = $log->finish(false, $e->getMessage());
             Notifier::jobFinished($job);
+            Api::jobFinished($job);
             WP_CLI::error($e->getMessage());
         }
     }
@@ -152,7 +158,10 @@ class BackupCommand extends WP_CLI_Command
      * ---
      *
      * [--trigger=<trigger>]
-     * : Internal: admin or schedule.
+     * : Internal: admin, schedule or integration.
+     *
+     * [--reason=<reason>]
+     * : Internal: why another plugin requested the backup (shown in the job log).
      */
     public function run(array $args, array $assoc_args): void
     {

@@ -4,7 +4,7 @@ Tags: backup, restore, encryption, database, wp-cli
 Requires at least: 7.1
 Tested up to: 7.3
 Requires PHP: 8.4
-Stable tag: 2.0.7
+Stable tag: 2.0.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -95,6 +95,10 @@ Yes: `wp bakkuappu restore --file=<file>`. A backup can also be decrypted to a p
 
 == Changelog ==
 
+= 2.0.8 =
+* Interface for other plugins (e.g. Tegatai Secure): read-only status (no secrets, no paths), requested database or incremental backups in the background (at most one every 10 minutes, never while another job runs), and the action `bakkuappu_job_finished` when a job ends. Restores are not part of it.
+* Jobs started by another plugin show "Other plugin" and the reason in the log.
+
 = 2.0.7 =
 * Offsite copies: every backup can be copied to S3-compatible storage (AWS S3, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO, ...) and/or an SSH server (rsync or sftp). Built in, no other plugin or SDK needed.
 * S3: multipart uploads with per-part checksums, resume after an interruption, size check after the upload.
@@ -134,6 +138,9 @@ Yes: `wp bakkuappu restore --file=<file>`. A backup can also be decrypted to a p
 The full changelog is in CHANGELOG.md.
 
 == Upgrade Notice ==
+
+= 2.0.8 =
+Adds an interface for other plugins (status, requested database backups, job events). Nothing changes for existing setups.
 
 = 2.0.5 =
 Post-quantum backups are optional. Backups in format v3 can only be read by Bakkuappu 2.0.5 or newer.

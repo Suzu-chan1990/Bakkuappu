@@ -119,7 +119,9 @@ final class Scheduler
             $log = new JobLog($vault);
             if ($log->start('backup', $type, 'schedule')) {
                 $log->log('ERROR: the scheduled backup could not be started. ' . $message);
-                Notifier::jobFinished($log->finish(false, $message));
+                $job = $log->finish(false, $message);
+                Notifier::jobFinished($job);
+                \Bakkuappu\Integration\Api::jobFinished($job);
             }
         } catch (\Throwable $e) {
             // Nothing else to report to

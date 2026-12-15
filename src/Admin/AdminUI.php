@@ -595,7 +595,7 @@ return [
     {
         $jobs = JobLog::history($vault);
         $kinds = ['backup' => 'Backup', 'restore' => 'Restore', 'verify' => 'Verification'];
-        $triggers = ['admin' => 'Admin', 'schedule' => 'Schedule', 'cli' => 'WP-CLI'];
+        $triggers = ['admin' => 'Admin', 'schedule' => 'Schedule', 'cli' => 'WP-CLI', 'integration' => 'Other plugin'];
         $states = ['done' => ['ok', 'Successful'], 'error' => ['bad', 'Error'], 'running' => ['run', 'Running'], 'aborted' => ['bad', 'Aborted']];
 
         echo '<div class="bkp-card"><h3>Log (last 30 jobs)</h3>';

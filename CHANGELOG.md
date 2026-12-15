@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.8 – Interface for Other Plugins
+
+- **`Bakkuappu\Integration\Api`** (version 1), the only part other plugins should use:
+  - `status()`: version, key mode, schedules, newest database and files backup, number and size of the backups, running state and the last job (status, kind, trigger, time). No secrets and no paths.
+  - `requestBackup($type, $reason, $source)`: starts `wp bakkuappu run` in the background with `--trigger=integration`; only `db` and `incremental` (never a full files backup), refused while a job runs, without a backup key, or within 10 minutes of the previous request.
+  - Action `bakkuappu_request_backup` ($type, $reason, $source): the same as a hook.
+  - Action `bakkuappu_job_finished` ($job): kind, detail, trigger, status, start, end, summary and file names of every finished backup, restore or verification (also when a scheduled job cannot be started).
+- **Job log:** trigger "Other plugin" and a first line "Requested by <plugin>: <reason>" (`wp bakkuappu run --reason=…`).
+- Restores stay in Bakkuappu's own admin page and WP-CLI commands.
+
 ## 2.0.7 – Offsite Copies (S3 and SFTP)
 
 - **Built-in offsite targets**, configured in the secrets file (never in the database): `BAKKUAPPU_S3` for S3-compatible storage, `BAKKUAPPU_SFTP` for SSH servers. No other plugin, SDK or PHP extension needed.

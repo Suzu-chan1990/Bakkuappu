@@ -32,6 +32,7 @@ Nothing is ever written to disk unencrypted: the database dump and the file arch
 * **Disk space check:** Stops before a backup if the vault clearly does not have enough free space.
 * **E-mail notifications:** Never, on error, or always.
 * **WP-CLI first:** Everything the admin can do also works on the command line.
+* **Interface for other plugins:** read-only status, requested database backups and job events for plugins like Tegatai Secure (see [For Other Plugins](#-for-other-plugins)).
 
 ---
 
@@ -329,6 +330,29 @@ wp bakkuappu remote_list
 wp bakkuappu remote_fetch --file=<file>    # an increment brings its full backup and earlier increments along
 wp bakkuappu restore --file=<file>
 ```
+
+---
+
+# 🔌 For Other Plugins
+
+Other plugins (for example Tegatai Secure) talk to Bakkuappu only through `Bakkuappu\Integration\Api`:
+
+```php
+if (class_exists('Bakkuappu\Integration\Api') && \Bakkuappu\Integration\Api::VERSION >= 1) {
+    $status = \Bakkuappu\Integration\Api::status();               // read-only, no secrets or paths
+    [$ok, $msg] = \Bakkuappu\Integration\Api::requestBackup('db', 'File quarantined', 'My Plugin');
+}
+
+// The same as a hook
+do_action('bakkuappu_request_backup', 'db', 'File quarantined', 'My Plugin');
+
+// Every finished job (also in the WP-CLI process that ran it)
+add_action('bakkuappu_job_finished', function (array $job) { /* kind, status, summary, files ... */ });
+```
+
+- Only `db` and `incremental` backups can be requested, never a full files backup.
+- A request is refused while a job runs, without a backup key, or within 10 minutes of the previous one.
+- Restores are not part of the interface: they stay in Bakkuappu's admin page and WP-CLI.
 
 ---
 

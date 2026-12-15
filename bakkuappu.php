@@ -3,7 +3,7 @@
  * Plugin Name: Bakkuappu
  * Plugin URI: https://anime-mitsuketa.tokyo/
  * Description: High-performance, modular backup and restore system with XChaCha20-Poly1305 stream encryption (libsodium), optionally with post-quantum keys (X-Wing).
- * Version: 2.0.7
+ * Version: 2.0.8
  * Author: Saguya
  * Requires at least: 7.1
  * Requires PHP: 8.4
@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('BAKKUAPPU_VERSION', '2.0.7');
+define('BAKKUAPPU_VERSION', '2.0.8');
 define('BAKKUAPPU_FILE', __FILE__);
 
 // Simple native autoloader for the src/ structure
@@ -42,6 +42,9 @@ spl_autoload_register(function (string $class) {
 if (defined('WP_CLI') && WP_CLI) {
     WP_CLI::add_command('bakkuappu', \Bakkuappu\Cli\BackupCommand::class);
 }
+
+// Interface for other plugins (status, requested backups, job events)
+\Bakkuappu\Integration\Api::init();
 
 // Scheduled backups (WP-Cron starts WP-CLI in the background)
 \Bakkuappu\Cron\Scheduler::init();
